@@ -1,0 +1,26 @@
+export class PcmcpError extends Error { status: number }
+export interface Connection { id: string; type: string; label: string; params: Record<string, unknown>; metrics: string[]; enabled: boolean; has_secret: boolean; created_at: string; last_collected: string | null; last_status: string | null }
+export interface MetricInfo { name: string; selected: boolean; requires_secret?: boolean; [k: string]: unknown }
+export class PcmcpClient {
+  constructor(opts?: { api?: string; storage?: { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void } | null; fetchImpl?: typeof fetch | null });
+  readonly paired: boolean; manage: boolean;
+  available(): Promise<boolean>;
+  pair(opts?: { timeoutMs?: number }): Promise<{ manage: boolean }>;
+  unpair(): void;
+  connectors(): Promise<{ connectors: { type: string; title: string; auth: "none" | "token" | "api_key"; available: boolean }[]; mcp_presets: string[] }>;
+  connections(): Promise<{ connections: Connection[] }>;
+  availableMetrics(id: string): Promise<{ metrics: MetricInfo[] }>;
+  summary(connection?: string): Promise<unknown>;
+  history(connection: string, metric: string, limit?: number): Promise<{ history: unknown[] }>;
+  changes(opts?: { source?: string; limit?: number }): Promise<{ changes: unknown[] }>;
+  sources(): Promise<{ sources: unknown[] }>;
+  rules(): Promise<{ rules: unknown[] }>;
+  receipts(limit?: number): Promise<{ receipts: unknown[] }>;
+  privacy(): Promise<unknown>;
+  addConnection(c: { type: string; label: string; params?: Record<string, unknown>; metrics?: string[] }): Promise<Connection>;
+  chooseMetrics(id: string, metrics: string[]): Promise<Connection>;
+  collect(id: string): Promise<{ results: { connection: string; status: string; detail: string; samples: number }[] }>;
+  removeConnection(id: string, purge?: boolean): Promise<unknown>;
+  enterKey(id: string): Promise<string>;
+}
+export function statusTag(c: Connection): "pending" | "ok" | "partial" | "skipped" | "error" | "unknown";

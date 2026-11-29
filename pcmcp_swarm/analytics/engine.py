@@ -1,0 +1,177 @@
+"""Connections: add, choose metrics, collect, query. Connection settings live in <data_dir>/analytics/connections.json.
+That file holds no secrets, only references to them (secret_store specs)."""
+from __future__ import annotations
+
+import re
+
+from . import connectors
+from .connectors import ConnectorError
+from .schema import MetricError
+from .core import Core, observation
+from .store import Store, DEFAULT_RETENTION_DAYS
+from ..secret_store import get_secret
+from ..util import atomic_write_json, now_iso, read_json
+
+
+def _entity(sample: dict) -> str:
+    d = ",".join(f"{k}={v}" for k, v in sorted(sample["dims"].items()))
+    return sample["metric"] + (f"[{d}]" if d else "")
+
+
+class Engine:
+    def __init__(self, cfg: dict, paths: dict):
+        self.cfg, self.paths = cfg, paths
+        self.dir = paths["analytics"]
+        self.cfile = self.dir / "connections.json"
+        self.store = Store(self.dir / "metrics.db")
+        self.core = Core(self.store, self.dir / "receipts.jsonl")
+
+    # -- connection records -------------------------------------------------
+    def _load(self) -> dict:
+        return read_json(self.cfile, {"schema": "pcmcp.connections", "schema_version": 1, "connections": {}})
+
+    def _save(self, d):
+        atomic_write_json(self.cfile, d)
+        try:
+            self.cfile.chmod(0o600)
+        except OSError:
+            pass
+
+    def list(self) -> list:
+        return list(self._load()["connections"].values())
+
+    def get(self, cid) -> dict:
+        c = self._load()["connections"].get(cid)
+        if not c:
+            raise ConnectorError(f"no connection {cid!r}")
+        return c
+
+    def add(self, type_id: str, label: str, params: dict, secret: dict | None = None, env_secrets: dict | None = None,
+            metrics: list | None = None) -> dict:
+        con = connectors.get(type_id)
+        con.validate(params)
+        d = self._load()
+        base = re.sub(r"[^a-z0-9]+", "-", f"{type_id}-{label}".lower()).strip("-")[:40] or type_id
+        cid, n = base, 2
+        while cid in d["connections"]:
+            cid, n = f"{base}-{n}", n + 1
+        rec = {"id": cid, "type": type_id, "label": label, "params": params, "secret": secret,
+               "env_secrets": env_secrets or {}, "metrics": [], "enabled": True, "created_at": now_iso(),
+               "last_collected": None, "last_status": None}
+        known = {m["name"] for m in con.metrics(rec)}
+        chosen = metrics if metrics is not None else []
+        bad = [m for m in chosen if m not in known]
+        if bad:
+            raise ConnectorError(f"unknown metrics for {type_id}: {', '.join(bad)}")
+        rec["metrics"] = chosen
+        d["connections"][cid] = rec
+        self._save(d)
+        return rec
+
+    def set_secret_file(self, cid, value: str) -> None:
+        """Save a key the owner typed on the local page into a private file and point the connection at it."""
+        import os
+        d = self._load()
+        c = d["connections"].get(cid)
+        if not c:
+            raise ConnectorError(f"no connection {cid!r}")
+        sdir = self.dir / "secrets"
+        sdir.mkdir(parents=True, exist_ok=True)
+        try:
+            sdir.chmod(0o700)
+        except OSError:
+            pass
+        path = sdir / f"{cid}.key"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(value)
+        c["secret"] = {"type": "file", "path": str(path)}
+        self._save(d)
+
+    def available_metrics(self, cid) -> list:
+        c = self.get(cid)
+        sel = set(c["metrics"])
+        return [{**m, "selected": m["name"] in sel} for m in connectors.get(c["type"]).metrics(c)]
+
+    def select(self, cid, metrics: list) -> dict:
+        d = self._load()
+        c = d["connections"].get(cid)
+        if not c:
+            raise ConnectorError(f"no connection {cid!r}")
+        known = {m["name"] for m in connectors.get(c["type"]).metrics(c)}
+        bad = [m for m in metrics if m not in known]
+        if bad:
+            raise ConnectorError(f"unknown metrics: {', '.join(bad)}")
+        c["metrics"] = sorted(set(metrics))
+        self._save(d)
+        return c
+
+    def remove(self, cid, purge=False) -> int:
+        d = self._load()
+        if cid not in d["connections"]:
+            raise ConnectorError(f"no connection {cid!r}")
+        del d["connections"][cid]
+        self._save(d)
+        return self.store.delete_connection(cid) if purge else 0
+
+    # -- collecting ---------------------------------------------------------
+    def collect(self, cid=None) -> list:
+        d = self._load()
+        results = []
+        for c in d["connections"].values():
+            if cid and c["id"] != cid:
+                continue
+            if not c["enabled"] or not c["metrics"]:
+                results.append({"connection": c["id"], "status": "skipped", "detail": "disabled or no metrics selected", "samples": 0})
+                continue
+            secret, ctx = None, {}
+            try:
+                ctx = {"cfg": self.cfg, "paths": self.paths}
+                if c.get("secret"):
+                    secret = get_secret(c["secret"])
+                    ctx["secret"] = secret
+                if c.get("env_secrets"):
+                    ctx["env_secrets"] = {k: get_secret(v) for k, v in c["env_secrets"].items()}
+                self.core.redact = [secret, *ctx.get("env_secrets", {}).values()]
+                con = connectors.get(c["type"])
+                if con.kind == "state":
+                    obs, complete = con.observe(c, ctx)
+                    st = self.core.ingest(c["id"], obs, complete)
+                    n = st["observed"]
+                else:
+                    samples = con.collect(c, c["metrics"], ctx)
+                    n = self.store.add(samples)
+                    self.core.ingest(c["id"], [observation(_entity(x), {"value": x["value"]}, x["ts"], "metric") for x in samples])
+                status, detail = "ok", ""
+                if ctx.get("warnings"):
+                    if n == 0:
+                        raise ConnectorError("; ".join(ctx["warnings"]))
+                    status, detail = "partial", "; ".join(ctx["warnings"])
+            except (ConnectorError, MetricError, RuntimeError, KeyError, ValueError, OSError) as e:
+                n, status, detail = 0, "error", f"{type(e).__name__}: {e}"
+                for sec in [secret, *(ctx.get("env_secrets") or {}).values()]:
+                    if sec:
+                        detail = detail.replace(sec, "***")
+            if status == "error":
+                self.core.source_failed(c["id"], detail)
+            c["last_collected"], c["last_status"] = now_iso(), (status if not detail else f"{status}: {detail[:160]}")
+            results.append({"connection": c["id"], "status": status, "detail": detail[:160], "samples": n})
+        self._save(d)
+        self.store.prune(self.cfg.get("analytics", {}).get("retention_days", DEFAULT_RETENTION_DAYS))
+        return results
+
+    # -- reading ------------------------------------------------------------
+    def summary(self, cid=None) -> dict:
+        conns = {c["id"]: c for c in self.list()}
+        return {"schema": "pcmcp.analytics_summary", "schema_version": 1, "generated_at": now_iso(),
+                "connections": [{"id": c["id"], "type": c["type"], "label": c["label"], "metrics": c["metrics"],
+                                 "last_collected": c["last_collected"], "last_status": c["last_status"]}
+                                for c in conns.values() if not cid or c["id"] == cid],
+                "latest": self.store.latest(cid)}
+
+    def history(self, cid, metric, limit=100) -> list:
+        self.get(cid)
+        return self.store.history(cid, metric, limit)
+
+    def close(self):
+        self.store.close()

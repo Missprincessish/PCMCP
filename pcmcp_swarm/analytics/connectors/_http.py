@@ -1,0 +1,42 @@
+"""Tiny read-only JSON GET helper (urllib). HTTPS only unless the host is loopback (used by tests)."""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import ConnectorError
+
+MAX_BYTES = 2_000_000
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: a redirect could forward the Authorization header to another host."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def get_json(url: str, headers: dict | None = None, timeout: int = 20):
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost")):
+        raise ConnectorError("only https:// URLs are allowed (http:// only for localhost)")
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "pcmcp-analytics", **(headers or {})})
+    try:
+        with _OPENER.open(req, timeout=timeout) as r:
+            raw = r.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            raise ConnectorError(f"{u.hostname} answered with a redirect (HTTP {e.code}); redirects are not followed, point api_base at the final host") from None
+        raise ConnectorError(f"HTTP {e.code} from {u.hostname}{u.path}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ConnectorError(f"could not reach {u.hostname}: {type(e).__name__}") from None
+    if len(raw) > MAX_BYTES:
+        raise ConnectorError("response too large")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ConnectorError("response was not JSON") from None
