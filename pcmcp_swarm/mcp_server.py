@@ -84,6 +84,18 @@ TOOLS = [
         }, "additionalProperties": False},
     },
     {
+        "name": "analytics_summary",
+        "description": "Read-only analytics: connections, source status (ok/inaccessible), latest values of the metrics the owner chose, and the number of recent changes. REFUSED unless the owner set mcp.allow_analytics_read=true. Never starts a collection and never returns secrets.",
+        "inputSchema": {"type": "object", "properties": {"connection": {"type": "string", "description": "optional connection id"}}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "analytics_changes",
+        "description": "Read-only list of recorded changes (previous and current values, event id, time) from the shared state engine. Entity names (for a watched folder, relative file names) are included, so the owner must enable mcp.allow_analytics_read=true. Changes nothing.",
+        "inputSchema": {"type": "object", "properties": {"connection": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
         "name": "swarm_meter",
         "description": "Fleet health meter: verdict per bot (OK / WARN / STALLED / BROKEN) with evidence, so the client knows which arm of the swarm is broken and how to repair it. Reads the run journal and health records; changes nothing. BROKEN = failed ops (re-run the same plan to resume only unfinished ops); STALLED = started but never finished (crash); WARN = SLOW / BEHIND / REFUSALS flags vs peers.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -292,9 +304,37 @@ def tool_meter(args):
     }, indent=2)
 
 
+def _analytics_engine():
+    from .analytics.engine import Engine
+    cfg, paths = _ctx()
+    _require(cfg, "allow_analytics_read")
+    return Engine(cfg, paths)
+
+
+def tool_analytics_summary(args):
+    eng = _analytics_engine()
+    try:
+        s = eng.summary(args.get("connection"))
+        s["sources"] = eng.core.source_status_all()
+        s["recent_changes"] = len(eng.core.changes(args.get("connection"), 50))
+        return json.dumps(s, indent=2)
+    finally:
+        eng.close()
+
+
+def tool_analytics_changes(args):
+    eng = _analytics_engine()
+    try:
+        return json.dumps(eng.core.changes(args.get("connection"), max(1, min(int(args.get("limit", 30)), 200))), indent=2)
+    finally:
+        eng.close()
+
+
 HANDLERS = {
     "swarm_status": (tool_status, {}),
     "swarm_meter": (tool_meter, {}),
+    "analytics_summary": (tool_analytics_summary, {}),
+    "analytics_changes": (tool_analytics_changes, {}),
     "swarm_plan_list": (tool_plan_list, {}),
     "swarm_plan_show": (tool_plan_show, {"ref"}),
     "swarm_scan": (tool_scan, {"root"}),

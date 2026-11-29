@@ -274,13 +274,16 @@ def main(argv=None):
     s.set_defaults(fn=lambda args: (_ for _ in ()).throw(SystemExit(_mcp_main(args))))
     from .drive import cli as drive_cli
     drive_cli.add_parser(sub)
+    from .analytics import cli as analytics_cli
+    analytics_cli.add_parser(sub)
     args = ap.parse_args(argv)
     if argv is not None:
         args._argv = ["python3", "-m", "pcmcp_swarm", *argv]
     from .drive.api import DriveError, ForbiddenOperation
+    from .analytics.connectors import ConnectorError
     try:
         args.fn(args)
-    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, DriveError, ForbiddenOperation) as e:
+    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, DriveError, ForbiddenOperation, ConnectorError) as e:
         sys.exit(f"error: {e}")
 
 

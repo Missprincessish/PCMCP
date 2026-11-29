@@ -73,6 +73,9 @@ PCMCP is two things in one repo:
 | Trigger parser: a command quoted inside a normal sentence is never executed | 10/10 unit tests; line-anchored full-match parsing |
 | Cross-platform selftest | 57/57 on macOS (arm64) and Linux, verified from a fresh public-repo download; Windows not yet run |
 
+## Analytics (local and read-only)
+`pcmcp analytics` connects your own sources (a folder, PyPI, GitHub, more) to one state engine, stores readings on your computer and shows what changed. No telemetry. Readings stay local; collecting reads only the sources you choose. See [ANALYTICS.md](ANALYTICS.md).
+
 ## The iMessage text trigger
 
 The Mac reads the Messages database read-only. A text from an allowed sender can do:
