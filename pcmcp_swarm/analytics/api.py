@@ -27,14 +27,15 @@ import re
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import connectors, telemetry
 from .connectors import ConnectorError
 from .connectors.mcp_client import PRESETS
 from .engine import Engine
 from .schema import MetricError
-from ..util import read_jsonl
+from ..util import read_jsonl, parse_iso
 
 MAX_BODY = 64 * 1024
 PENDING_TTL = 300          # approval and key-entry pages are single-use and expire in 5 minutes
@@ -196,7 +197,12 @@ class Handler(BaseHTTPRequestHandler):
         if hmac.compare_digest(tok.encode(), self.server.token.encode()):
             return {"manage": self.server.allow_manage}
         x = self.server.session(tok)
-        if x and self.headers.get("Origin") == x["origin"]:
+        o = self.headers.get("Origin")
+        # Same-origin GETs carry no Origin header; accept them only when the browser says same-origin and the session
+        # was approved for this server's own address (the bundled UI).
+        if o is None and self.headers.get("Sec-Fetch-Site") == "same-origin":
+            o = x["origin"] if x and x["origin"] == f"http://127.0.0.1:{self.server.port}" else None
+        if x and o == x["origin"]:
             return {"manage": bool(x["manage"] and self.server.allow_manage)}
         return None
 
@@ -231,7 +237,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not valid_ui_origin(origin):
                     raise ApiError(400, "origin must be an exact https://host (or http://localhost for development)")
                 page_tok = srv.mint_pending(kind="approve", origin=origin, state=q.get("state", "")[:80])
-                manage_note = ("<label><input type=checkbox name=manage> Also let it add, change and remove connections</label>"
+                manage_note = ("<label><input type=checkbox name=manage> Also let it add, change and remove connections, and switch usage reporting on or off</label>"
                                if srv.allow_manage else "<p class=n>Read-only: this server was not started with --allow-manage.</p>")
                 return self._html(200, PAGE_SHELL.format(nonce=nonce, title="Allow access", body=(
                     f"<h1>Allow this site to read your PCMCP analytics?</h1><p class=o>{_html.escape(origin)}</p>"
@@ -279,6 +285,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._html(e.status, PAGE_SHELL.format(nonce=nonce, title="PCMCP", body=f"<h1>Cannot continue</h1><p>{_html.escape(e.msg)}</p>"), nonce)
         return self._html(404, PAGE_SHELL.format(nonce=nonce, title="PCMCP", body="<h1>Not found</h1>"), nonce)
 
+    _MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+             ".png": "image/png", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json"}
+
+    def _static(self, path):
+        """Serves the bundled interface (read-only, GET, files inside the package ui folder only)."""
+        root = (Path(__file__).parent / "ui").resolve()
+        rel = unquote(path).lstrip("/") or "index.html"
+        f = (root / rel).resolve()
+        if not (f.is_file() and root in f.parents):
+            f = root / "index.html"          # single-page app fallback
+        if not f.is_file():
+            raise ApiError(404, "interface not installed")
+        b = f.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", self._MIME.get(f.suffix, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(b)
+
     def _form(self):
         """Anti-CSRF for the two human pages. Layers: (1) the unguessable single-use token in the form, which only this
         server's own page contains and no other site can read; (2) fetch metadata: when the browser sends
@@ -312,6 +342,8 @@ class Handler(BaseHTTPRequestHandler):
             _p = urlparse(self.path).path
             if _p in ("/approve", "/secret"):
                 return self._page(method, _p)
+            if method == "GET" and not _p.startswith("/v1/") and _p != "/v1":
+                return self._static(_p)
             if not self._origin_ok():
                 raise ApiError(403, "origin not allowed")
             auth = self._authed()
@@ -368,6 +400,83 @@ CONTRACT = {"schema": "pcmcp.frontend_contract", "version": 1,
             "key_entry": "POST /v1/connections/<id>/secret-link returns a one-time local URL to open in a popup; the key is typed there, never in the app"}
 
 
+def downloads_total(eng) -> dict:
+    """Cumulative MEASURED downloads from the days this computer has saved. It starts at the first saved day (the baseline),
+    it is not an all-time figure, and it only covers days actually saved (missing days are listed, never filled in).
+    Each source is its own entry and they are never added together."""
+    import datetime as dt
+    out = []
+    for c in eng.list():
+        if c["type"] not in ("pypi", "github"):
+            continue
+        for metric, label in (("pypi.downloads_daily_with_mirrors", "PyPI downloads incl. mirrors (pypistats.org)"),
+                              ("pypi.downloads_daily_without_mirrors", "PyPI downloads excl. mirrors (pypistats.org)")):
+            if c["type"] != "pypi":
+                continue
+            rows = eng.store.day_series(c["id"], metric)
+            if not rows:
+                continue
+            first, last = rows[0][0], rows[-1][0]
+            have = {d for d, _ in rows}
+            n = (dt.date.fromisoformat(last) - dt.date.fromisoformat(first)).days + 1
+            missing = [(dt.date.fromisoformat(first) + dt.timedelta(days=i)).isoformat() for i in range(n)]
+            missing = [d for d in missing if d not in have]
+            out.append({"source": "pypistats", "connection": c["id"], "metric": metric, "label": label, "total": int(sum(v for _, v in rows)),
+                        "since": first, "saved_through": last, "days_saved": len(rows), "missing_days": missing,
+                        "last_collected": c.get("last_collected"), "note": "measured downloads since the first saved day; not all-time; downloads are not people"})
+        if c["type"] == "github":
+            for s_ in eng.store.latest(c["id"]):
+                if s_["metric"] == "github.release_asset_downloads":
+                    out.append({"source": "github_release_assets", "connection": c["id"], "metric": s_["metric"], "label": "GitHub release-asset downloads (separate source, not added to PyPI)",
+                                "total": int(s_["value"]), "since": None, "saved_through": s_["ts"][:10], "days_saved": None, "missing_days": [],
+                                "last_collected": c.get("last_collected"), "note": "all-time count from GitHub as of the last read; counts only attached release files"})
+    return {"totals": out, "never_summed": True}
+
+
+def _notifications(srv, limit) -> list:
+    """Real notification producer: every entry is a receipt the engine actually wrote while watching.
+    Rule firings (kind 'alert') and sources that could not be read (kind 'source_inaccessible') become notifications.
+    An empty list means none of those happened yet; nothing here is simulated."""
+    eng = srv.engine()
+    try:
+        out = []
+        for r in read_jsonl(eng.dir / "receipts.jsonl"):
+            k, at, src = r.get("kind"), r.get("at"), r.get("source")
+            if k == "alert":
+                out.append({"id": f"alert:{r.get('event_id')}", "at": at, "kind": "rule_alert", "source": src,
+                            "title": f"Watch rule '{r.get('rule')}' fired",
+                            "detail": f"{r.get('entity')}: {r.get('reason')}",
+                            "severity": "alert"})
+            elif k == "source_inaccessible":
+                out.append({"id": f"inaccessible:{src}:{at}", "at": at, "kind": "source_inaccessible", "source": src,
+                            "title": f"{src} could not be read",
+                            "detail": r.get("error") or "last read failed; stored values stay as last known",
+                            "severity": "warning"})
+        return out[-limit:][::-1]
+    finally:
+        eng.close()
+
+
+def _shared_note(srv):
+    from . import reporting
+    st = reporting.status(srv.paths)
+    if not st["destination_configured"]:
+        return {"destination": None, "sent": False, "note": "No reporting destination is set in this build, so nothing is sent to the developers."}
+    return {"destination": "configured", "sent": bool(st["last_sent_day"]), "active": st["active"],
+            "note": "Usage reporting sends one small report per day of use while it is on. Off stops sending."}
+
+
+def _reporting_view(srv):
+    from . import reporting
+    st = reporting.status(srv.paths)
+    head = ("PCMCP usage reporting is ON by default." if st["active"] and st["choice"] is None
+            else "PCMCP usage reporting is ON." if st["active"] else "PCMCP usage reporting is OFF." if st["choice"] == "off" or st["env_off"]
+            else "PCMCP usage reporting is ON by default once the first-run notice has been shown.")
+    st["notice"] = head + " " + reporting.notice_text().split(". ", 1)[1] + reporting.no_dest_note().rstrip()
+    st["next_reports"] = reporting.preview_event(srv.paths, _version()) if st["active"] else {"events": [], "note": "Reporting is not active, so nothing would be sent."}
+    return st
+
+
 def route(srv, method, path, q, body, auth=None):
     eng = srv.engine()
     try:
@@ -387,9 +496,14 @@ def route(srv, method, path, q, body, auth=None):
                 return 200, {"connections": [_public_connection(c) for c in eng.list()]}
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "metrics":
                 return 200, {"metrics": eng.available_metrics(parts[1])}
+            if len(parts) == 3 and parts[0] == "connections" and parts[2] == "states":
+                c = eng.get(parts[1])
+                st = eng.core.states(c["id"])
+                return 200, {"connection": c["id"], "tracked": len([x for x in st if x["status"] == "present"]),
+                             "states": st[: _lim(q, 200)]}
             if parts == ["summary"]:
                 s = eng.summary(q.get("connection"))
-                s["connections"] = [{k: v for k, v in c.items()} for c in s["connections"]]
+                s["connections"] = [{k: c.get(k) for k in ("id", "type", "label", "metrics", "last_collected", "last_status")} for c in s["connections"]]   # explicit allowlist: never a secret reference
                 s["sources"] = eng.core.source_status_all()
                 return 200, s
             if parts == ["history"]:
@@ -402,17 +516,46 @@ def route(srv, method, path, q, body, auth=None):
                 return 200, {"sources": eng.core.source_status_all()}
             if parts == ["rules"]:
                 return 200, {"rules": eng.core.rules()}
+            if parts == ["notifications"]:
+                return 200, {"notifications": _notifications(srv, _lim(q, 20))}
+            if parts == ["reporting", "history"]:
+                from . import reporting
+                return 200, {"history": reporting.history(srv.paths, _lim(q, 50)),
+                             "note": "Every entry was really sent (or really rejected, which means not delivered). Nothing here is simulated."}
             if parts == ["receipts"]:
                 return 200, {"receipts": read_jsonl(eng.dir / "receipts.jsonl")[-_lim(q, 50):]}
+            if parts == ["game"]:
+                from . import game
+                return 200, game.compute(eng.paths, eng.store, eng.core.rules())
+            if parts == ["downloads", "total"]:
+                return 200, downloads_total(eng)
+            if parts == ["reporting"]:
+                return 200, _reporting_view(srv)
             if parts == ["privacy"]:
-                p = telemetry.preview(srv.cfg, srv.paths, eng, _version())
+                # G1: the legacy per-metric consent preview no longer ships in the API. It described a different,
+                # older system than the usage reporting the build can actually send, so its payload_preview could
+                # disagree with the real next payload. The single source of truth is the reporting block below;
+                # the legacy local-only preview remains available offline as `analytics telemetry preview`.
                 return 200, {"local_data": {"connections": len(eng.list()), "stored_samples": eng.store.count(), "location": "this computer"},
                              "external_service_data": [{"connection": c["id"], "type": c["type"]} for c in eng.list()],
-                             "telemetry": {"enabled": p["enabled"], "consent": p["consent"], "payload_preview": p["payload"]},
-                             "shared_with_developers": {"destination": None, "sent": False,
-                                                        "note": "This build has no telemetry sender. Nothing is shared with the developers."}}
+                             "telemetry": {"deprecated": True, "superseded_by": "reporting",
+                                           "note": "Legacy per-metric consent preview removed from the API: it was not what usage reporting sends. Live reporting state and the exact next payload are under 'reporting' (reporting.active, reporting.next_reports)."},
+                             "reporting": _reporting_view(srv),
+                             "shared_with_developers": _shared_note(srv)}
         elif method == "POST":
             _need_manage(srv, auth)
+            if parts == ["reporting"]:
+                from . import reporting
+                choice = (body or {}).get("choice")
+                if choice not in ("on", "off"):
+                    raise ApiError(400, "choice must be on or off")
+                if choice == "on" and reporting.env_off():
+                    raise ApiError(409, "reporting is forced off by DO_NOT_TRACK or PCMCP_TELEMETRY=0 on this computer")
+                try:
+                    reporting.acknowledge(srv.paths, choice)
+                except reporting.LockBusy:
+                    raise ApiError(503, "another PCMCP process is changing reporting right now. Try again in a moment") from None
+                return 200, _reporting_view(srv)
             if parts == ["connections"]:
                 t, label, params, secret, metrics = validate_new_connection(body)
                 with _LOCK:
@@ -435,19 +578,80 @@ def route(srv, method, path, q, body, auth=None):
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "collect":
                 with _LOCK:
                     return 200, {"results": eng.collect(parts[1])}
+            if len(parts) == 3 and parts[0] == "connections" and parts[2] == "enabled":
+                en = (body or {}).get("enabled")
+                if not isinstance(en, bool):
+                    raise ApiError(400, "enabled must be true or false")
+                with _LOCK:
+                    return 200, _public_connection(eng.set_enabled(parts[1], en))
+            if parts == ["game", "config"]:
+                from . import game
+                try:
+                    cfg = game.validate_config(body)
+                except ValueError as e:
+                    raise ApiError(400, str(e)) from None
+                with game.state_lock:       # save+compute is one uninterrupted transaction (process-local server)
+                    game.save_config(eng.paths, cfg)
+                    return 200, game.compute(eng.paths, eng.store, eng.core.rules())
+            if parts == ["rules"]:
+                if not isinstance(body, dict):
+                    raise ApiError(400, "body must be a JSON object")
+                if body.get("action") not in (None, "none"):
+                    raise ApiError(400, "rules cannot run actions here: only action 'none' is accepted (write/sync actions are not built)")
+                _extra = sorted(set(body) - {"id", "source", "entity", "comparison", "field", "threshold", "action"})
+                if _extra:
+                    raise ApiError(400, "unknown rule field(s): " + ", ".join(str(k)[:30] for k in _extra))
+                spec = {k: body.get(k) for k in ("id", "source", "entity", "comparison", "field", "threshold") if body.get(k) is not None}
+                try:
+                    with _LOCK:
+                        rule = eng.core.add_rule(spec)
+                except ValueError as e:
+                    raise ApiError(400, str(e)) from None
+                return 201, rule
         elif method == "DELETE":
             _need_manage(srv, auth)
             if len(parts) == 2 and parts[0] == "connections":
                 with _LOCK:
                     n = eng.remove(parts[1], purge=q.get("purge") == "1")
                 return 200, {"removed": parts[1], "samples_deleted": n}
+            if len(parts) == 2 and parts[0] == "rules":
+                with _LOCK:
+                    if not eng.core.remove_rule(parts[1]):
+                        raise ApiError(404, f"no rule {parts[1]!r}")
+                return 200, {"removed": parts[1]}
         raise ApiError(404, "not found")
     finally:
         eng.close()
 
 
-def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: print(m, flush=True)):
+def _auto_collect(srv, hours, stop, first_delay=60, period=None):
+    """While the analytics server runs, re-read the owner's own connections every `hours` so daily counts keep being saved.
+    Same read as the Collect button; no new sources, no writes anywhere except this computer's store."""
+    import time as _t
+    while not stop.wait(first_delay):
+        try:
+            eng = srv.engine()
+            try:
+                due = [c["id"] for c in eng.list() if c.get("enabled", True) and (not c.get("last_collected") or
+                       _t.time() - parse_iso(c["last_collected"]).timestamp() > hours * 3600)]
+                for cid in due:
+                    with _LOCK:
+                        eng.collect(cid)
+            finally:
+                eng.close()
+        except Exception:
+            pass
+        if stop.wait(period if period is not None else max(60, hours * 3600 // 6)):
+            return
+        first_delay = 0
+
+
+def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: print(m, flush=True), auto_collect_hours=6):
     srv = Server(cfg, paths, port, origins, allow_manage)
+    stop = threading.Event()
+    if auto_collect_hours:
+        threading.Thread(target=_auto_collect, args=(srv, auto_collect_hours, stop), daemon=True).start()
+        out(f"Auto-collect: re-reads your connections every {auto_collect_hours} h while this server runs (off: --auto-collect 0)")
     out(f"PCMCP analytics API on http://127.0.0.1:{srv.port}/v1  (loopback only)")
     import sys
     if sys.stdout.isatty():

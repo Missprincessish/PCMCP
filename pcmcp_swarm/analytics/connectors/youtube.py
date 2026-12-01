@@ -21,9 +21,9 @@ class YouTube(Connector):
     default_host = "www.googleapis.com"
 
     def metrics(self, conn):
-        return [{"name": "youtube.subscribers", "unit": "subscribers", "kind": "gauge", "description": "Public subscriber count (hidden counts are skipped)"},
-                {"name": "youtube.views_total", "unit": "views", "kind": "counter", "description": "Lifetime channel views"},
-                {"name": "youtube.videos", "unit": "videos", "kind": "gauge", "description": "Public video count"}]
+        return [{"name": "youtube.subscribers", "unit": "subscribers", "kind": "gauge", "description": "Public subscriber count (hidden counts are skipped)", "requires_secret": True},
+                {"name": "youtube.views_total", "unit": "views", "kind": "counter", "description": "Lifetime channel views", "requires_secret": True},
+                {"name": "youtube.videos", "unit": "videos", "kind": "gauge", "description": "Public video count", "requires_secret": True}]
 
     def validate(self, params):
         if not re.match(r"^UC[A-Za-z0-9_-]{20,24}$", params.get("channel_id", "")):

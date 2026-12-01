@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pcmcp"
-version = "1.3.0"
+version = "1.4.0"
 description = "PCMCP: cross-platform instant file-state change bots with a stdlib-only MCP server."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -33,4 +33,4 @@ pcmcp-swarm = "pcmcp_swarm.__main__:main"
 include = ["pcmcp_swarm*"]
 
 [tool.setuptools.package-data]
-"pcmcp_swarm.analytics" = ["frontend/*.js", "frontend/*.mjs", "frontend/*.d.ts"]
+"pcmcp_swarm.analytics" = ["frontend/*.js", "frontend/*.mjs", "frontend/*.d.ts", "ui/*", "ui/assets/*"]

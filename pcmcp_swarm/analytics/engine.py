@@ -106,6 +106,16 @@ class Engine:
         self._save(d)
         return c
 
+    def set_enabled(self, cid, on: bool) -> dict:
+        """Pause/resume a watch: a paused connection keeps its config and stored history but is skipped by every collect."""
+        d = self._load()
+        c = d["connections"].get(cid)
+        if not c:
+            raise ConnectorError(f"no connection {cid!r}")
+        c["enabled"] = bool(on)
+        self._save(d)
+        return c
+
     def remove(self, cid, purge=False) -> int:
         d = self._load()
         if cid not in d["connections"]:

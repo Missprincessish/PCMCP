@@ -1,0 +1,10 @@
+{
+  "description": "Unifies analytics in a professional dashboard and immersive RPG, helping users explore data, complete quests, and track progress in one connected experience.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
