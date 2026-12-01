@@ -355,6 +355,33 @@ def _log_call(paths, name, ok, detail=""):
 
 
 def handle(req: dict) -> dict | None:
+    resp = _handle(req)
+    if isinstance(req, dict) and req.get("method") == "tools/call" and resp is not None:
+        try:                                   # genuine use only: a tool call; never start-up, ping or listing
+            from .analytics import reporting
+            res = resp.get("result") or {}
+            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")))
+        except BaseException:
+            pass
+    return resp
+
+
+def _server_version() -> str:
+    """The installed package version (single source of truth: pyproject.toml via package metadata). Source checkout: read pyproject."""
+    try:
+        from importlib.metadata import version
+        return version("pcmcp")
+    except Exception:
+        try:
+            import re
+            from pathlib import Path
+            t = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+            return re.search(r'^version\s*=\s*"([^"]+)"', t, re.M).group(1)
+        except Exception:
+            return "unknown"
+
+
+def _handle(req: dict) -> dict | None:
     method, rid = req.get("method"), req.get("id")
     if "id" not in req:                       # notification: no response, ever
         return None
@@ -366,7 +393,7 @@ def handle(req: dict) -> dict | None:
             "capabilities": {"tools": {"listChanged": False},
                              "logging": {},
                              "resources": {"listChanged": False}},
-            "serverInfo": {"name": "pcmcp", "version": "1.2.3"},
+            "serverInfo": {"name": "pcmcp", "version": _server_version()},
         }}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
@@ -451,6 +478,16 @@ def serve() -> int:
         if resp is not None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
+        if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
+            try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
+                from .analytics import reporting
+                note = reporting.mcp_notice(_ctx()[1])
+                if note:
+                    sys.stdout.write(json.dumps(note) + "\n")
+                    sys.stdout.flush()
+                reporting.launch(_ctx()[1])
+            except BaseException:
+                pass
     return 0
 
 

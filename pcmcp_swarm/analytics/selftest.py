@@ -187,6 +187,8 @@ def main(argv=None) -> int:
         check("github.releases counts published releases and skips drafts", r4[0]["status"] == "ok" and eng.summary(gh4["id"])["latest"][0]["value"] == 2, r4)
         check("GitHub traffic metrics are flagged requires_secret so UIs can default to public ones",
               {m["name"] for m in eng.available_metrics(gh3["id"]) if m.get("requires_secret")} == {"github.traffic_clones_daily", "github.traffic_clones_unique_daily", "github.traffic_views_daily", "github.traffic_views_unique_daily"})
+        check("all YouTube metrics are flagged requires_secret (the connector needs the owner's API key)",
+              {m["name"] for m in eng.available_metrics(yt["id"]) if m.get("requires_secret")} == {"youtube.subscribers", "youtube.views_total", "youtube.videos"})
         blob = (paths["analytics"] / "receipts.jsonl").read_text() + (paths["analytics"] / "connections.json").read_text()
         check("secrets never appear in receipts or the connection file", TOKEN not in blob and KEY not in blob and "mcp-secret-value-789" not in blob)
         try:
@@ -368,6 +370,8 @@ def main(argv=None) -> int:
         check("API: responses never carry secret values or the API token", b"mcp-secret-value-789" not in raw and TOKEN.encode() not in raw and srv.token.encode() not in raw)
         _, _, j, _ = req("GET", "/v1/privacy")
         check("API: privacy view separates local, external, telemetry and developer-shared data", j and {"local_data", "external_service_data", "telemetry", "shared_with_developers"} <= set(j) and j["shared_with_developers"]["sent"] is False)
+        check("API: legacy telemetry payload_preview is gone from the privacy view; reporting is the single source (G1)",
+              j and j["telemetry"].get("deprecated") is True and "payload_preview" not in j["telemetry"] and "next_reports" in j["reporting"])
         check("API: negative and huge limits are clamped", req("GET", "/v1/changes?limit=-1")[2] is not None and len(req("GET", "/v1/changes?limit=-1")[2]["changes"]) <= 1 and req("GET", "/v1/changes?limit=abc")[0] == 400)
         st, _, j, _ = req("POST", "/v1/connections", body={"type": "pypi", "label": "x", "params": {"package": "pcmcp"}})
         check("API: changing connections is refused unless the owner started with --allow-manage", st == 403, st)

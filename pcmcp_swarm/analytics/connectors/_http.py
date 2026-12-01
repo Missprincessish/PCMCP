@@ -40,3 +40,25 @@ def get_json(url: str, headers: dict | None = None, timeout: int = 20):
         return json.loads(raw)
     except ValueError:
         raise ConnectorError("response was not JSON") from None
+
+
+def post_json(url: str, body: dict, headers: dict | None = None, timeout: int = 30):
+    """Tiny JSON POST helper with the same rules as get_json (https only, no redirects, size cap)."""
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost")):
+        raise ConnectorError("only https:// URLs are allowed (http:// only for localhost)")
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "pcmcp-analytics", **(headers or {})})
+    try:
+        with _OPENER.open(req, timeout=timeout) as r:
+            raw = r.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        raise ConnectorError(f"HTTP {e.code} from {u.hostname}{u.path}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ConnectorError(f"could not reach {u.hostname}: {type(e).__name__}") from None
+    if len(raw) > MAX_BYTES:
+        raise ConnectorError("response too large")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ConnectorError("response was not JSON") from None

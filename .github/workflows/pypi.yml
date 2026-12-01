@@ -19,6 +19,14 @@ jobs:
         run: |
           python3 -m pcmcp_swarm.selftest
           python3 -m pcmcp_swarm.mcp_http_selftest
+      - name: Bake reporting destination
+        env:
+          PCMCP_REPORT_TOKEN: ${{ secrets.PCMCP_REPORT_TOKEN }}
+        run: |
+          umask 077
+          printf '%s' "$PCMCP_REPORT_TOKEN" > /tmp/pcmcp_report_token
+          python3 scripts/bake_destination.py . /tmp/pcmcp_report_token
+          shred -u /tmp/pcmcp_report_token 2>/dev/null || rm -f /tmp/pcmcp_report_token
       - name: Build package
         run: |
           python3 -m pip install --upgrade build

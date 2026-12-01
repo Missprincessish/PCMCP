@@ -1,4 +1,4 @@
-# PCMCP analytics: one shared state engine (branch `analytics-connectors`, not released)
+# PCMCP analytics: one shared state engine (core released in 1.3.0; dashboard and usage reporting added in 1.4.0)
 
 Connect, observe, normalize, compare, record, analyze, report. One core (`pcmcp_swarm/analytics/core.py`) compares
 and records everything. Connectors only return observations. Read-only. Local by default. No telemetry. Readings stay local; collecting contacts only the sources you choose, using your own keys where a provider needs one.

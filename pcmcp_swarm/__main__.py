@@ -281,10 +281,54 @@ def main(argv=None):
         args._argv = ["python3", "-m", "pcmcp_swarm", *argv]
     from .drive.api import DriveError, ForbiddenOperation
     from .analytics.connectors import ConnectorError
+    _rep = _reporting_start(args)
+    _ok = True
     try:
         args.fn(args)
     except (FileNotFoundError, ValueError, RuntimeError, PermissionError, DriveError, ForbiddenOperation, ConnectorError) as e:
+        _ok = False
+        _reporting_end(_rep, _ok)
         sys.exit(f"error: {e}")
+    except BaseException as e:
+        _ok = (isinstance(e, SystemExit) and e.code in (0, None))
+        _reporting_end(_rep, _ok)
+        raise
+    _reporting_end(_rep, True)
+
+
+def _reporting_start(args):
+    """Usage reporting hook. Must never break or slow a command, and never writes to stdout (the MCP protocol uses it)."""
+    try:
+        from . import config as _c
+        from .analytics import reporting
+        cfg = _c.load(args.config)
+        paths = _c.data_paths(cfg)
+        if getattr(args, "cmd", "") not in ("mcp",):      # the MCP server discloses over its own protocol-safe channel instead
+            reporting.show_notice_if_needed(paths)
+        if getattr(args, "cmd", "") != "mcp":      # an MCP server counts only when a tool is actually called
+            reporting.send_if_due(paths, _pcmcp_version())
+        reporting.launch(paths, _pcmcp_version(), background=(getattr(args, "cmd", "") == "mcp"))   # first report for this install ID; a short CLI command waits for it (max 3 s, first run only), a long-running MCP server sends in the background
+        return [paths, getattr(args, "cmd", "") or "unknown", False]
+    except BaseException:
+        return None
+
+
+def _reporting_end(rep, ok):
+    try:
+        if rep and not rep[2] and rep[1] != "mcp":
+            rep[2] = True        # record once even if a handled error then raises SystemExit
+            from .analytics import reporting
+            reporting.record(rep[0], rep[1], ok)
+    except BaseException:
+        pass
+
+
+def _pcmcp_version():
+    try:
+        from importlib.metadata import version
+        return version("pcmcp")
+    except Exception:
+        return "unknown"
 
 
 def _mcp_main(args=None):

@@ -45,9 +45,12 @@ def run():
         holder["api"] = f"http://127.0.0.1:{srv.port}"
         for s in (app, srv):
             threading.Thread(target=s.serve_forever, daemon=True).start()
-        p = subprocess.run([node, str(Path(__file__).parent / "click_check.mjs"), chrome, origin + "/", str(tmp / "prof"), "9338"], capture_output=True, text=True, timeout=90)
-        out = [(l[7:].split("  -- ")[0], l.startswith("[PASS]"), l.split("  -- ")[1] if "  -- " in l else "") for l in p.stdout.splitlines() if l.startswith("[")]
-        return out or [("click check produced no result", False, p.stderr[-300:])]
+        out = []
+        for mode, url, port in (("fixture", origin + "/", "9338"), ("rpg3", holder["api"] + "/", "9339")):
+            p = subprocess.run([node, str(Path(__file__).parent / "click_check.mjs"), chrome, url, str(tmp / ("prof-" + mode)), port, mode], capture_output=True, text=True, timeout=90)
+            rows = [("[" + mode + "] " + l[7:].split("  -- ")[0], l.startswith("[PASS]"), l.split("  -- ")[1] if "  -- " in l else "") for l in p.stdout.splitlines() if l.startswith("[")]
+            out += rows or [("[" + mode + "] click check produced no result", False, p.stderr[-300:])]
+        return out
     finally:
         for s in servers:
             s.shutdown(); s.server_close()

@@ -55,6 +55,16 @@ class Store:
                               "WHERE connection=? AND metric=? ORDER BY ts DESC, id DESC LIMIT ?", (connection, metric, limit))
         return [self._row(r) for r in cur]
 
+    def day_series(self, connection, metric) -> list:
+        """[(day, value)] oldest first, one row per UTC day (day-keyed rows replace earlier copies, so no double counting)."""
+        cur = self.db.execute("SELECT dims,value FROM samples WHERE connection=? AND metric=?", (connection, metric))
+        d = {}
+        for dims, v in cur:
+            day = (json.loads(dims or "{}")).get("day")
+            if day:
+                d[day] = v
+        return sorted(d.items())
+
     def count(self) -> int:
         return self.db.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
 
@@ -65,6 +75,9 @@ class Store:
 
     def prune(self, days=DEFAULT_RETENTION_DAYS) -> int:
         cutoff = (parse_iso(now_iso()) - _dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        n = self.db.execute("DELETE FROM samples WHERE ts<?", (cutoff,)).rowcount
+        # Adoption history is the point of keeping a local copy (pypistats forgets after about 180 days), so these
+        # daily aggregate counts are exempt from pruning. They hold no personal data and no file information.
+        n = self.db.execute("DELETE FROM samples WHERE ts<? AND metric NOT LIKE 'pypi.downloads_%' AND metric NOT LIKE 'posthog.%' "
+                            "AND metric NOT IN ('github.release_asset_downloads')", (cutoff,)).rowcount
         self.db.commit()
         return n

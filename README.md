@@ -73,8 +73,45 @@ PCMCP is two things in one repo:
 | Trigger parser: a command quoted inside a normal sentence is never executed | 10/10 unit tests; line-anchored full-match parsing |
 | Cross-platform selftest | 57/57 on macOS (arm64) and Linux, verified from a fresh public-repo download; Windows not yet run |
 
-## Analytics (local and read-only)
-`pcmcp analytics` connects your own sources (a folder, PyPI, GitHub, more) to one state engine, stores readings on your computer and shows what changed. No telemetry. Readings stay local; collecting reads only the sources you choose. See [ANALYTICS.md](ANALYTICS.md).
+## Analytics dashboard
+
+PCMCP 1.4.0 ships a dashboard you run on your own computer. It shows how people are using and downloading PCMCP, next to the rest of your tools, and it never leaves your machine.
+
+```
+pcmcp analytics serve --allow-manage
+```
+
+Open the address it prints (loopback only, for example http://127.0.0.1:8765/). Click **Add Connection**, then **Pair with PCMCP**, and press **Allow** in the small window. Tick the box for change access if you want to add connections or switch usage reporting from the page.
+
+What you see first, on the Development page:
+
+- **Total downloads** (including mirrors) with the day counting started and the day it was last saved. It is a running total of the days saved on this computer, not an all-time figure. Days that could not be saved are listed as missing, never filled in.
+- **Active installs per day** and **Returning installs per day**. These need your own PostHog project connected. Until then the tiles say **Not connected**. They show no estimate.
+- Breakdowns after that: PyPI downloads per day with and without mirrors, and GitHub release-file downloads as a separate source. Sources are never added together.
+
+Downloads are not people. PyPI counts include mirrors and automated installs, and an install is not a person.
+
+### How the numbers stay current
+
+While `pcmcp analytics serve` is running it re-reads your connections about every 6 hours (`--auto-collect N`, `0` turns it off). If the server is off, nothing is collected. When you start it again it fills in from pypistats, which keeps about 180 days. Days older than that and not yet saved stay missing. Saved daily counts are kept; other samples are pruned after 90 days by default.
+
+### Usage reporting (on by default, you can turn it off)
+
+PCMCP can send the developers one small report for each day you use it. This helps count real use. It is **on by default, and you can opt out at any time**. You do not have to confirm anything.
+
+- **One-time notice:** the first time PCMCP runs, it shows exactly what is sent and how to turn it off, then reporting is on. Nothing is counted before that notice. In a terminal it prints to stderr (never stdout, so piped output stays clean). When an AI app starts the MCP server, PCMCP writes the short notice to stderr and sends it as a standard MCP logging notification (`notifications/message`, level `notice`) right after the handshake, so the protocol stream stays valid. Some apps do not show either one; the dashboard Privacy page and `pcmcp analytics reporting status` always show the state.
+- **Turn it off any time:** `pcmcp analytics reporting off`, the toggle on the dashboard's Privacy page, or set `DO_NOT_TRACK=1` (or `PCMCP_TELEMETRY=0`). Off stops sending and clears the local ID and unsent counts. It does not promise deletion of reports already received.
+- **See it:** `pcmcp analytics reporting status` and `pcmcp analytics reporting preview`.
+- **What is sent per day of use:** a random install ID (pseudonymous, not anonymous), PCMCP version, Python major.minor, OS family, how many times each command ran (command names only), and how many finished OK or with an error. Technical fields also travel with it: event name, a random event ID, the time of use, the library name, and the request ID, attempt number and headers the receiving service requires. The receiving service also sees the network address.
+- **One first report:** the first time a copy of PCMCP is opened after the notice, it sends one extra report with the same version, Python and OS fields, how it was installed (pip, uv, pipx or other), and where it came from only if the installed copy itself records that, such as an install straight from a GitHub link. An ordinary pip install from PyPI or a mirror records no source, so it shows `unknown`. This report is not proof of a brand new install: an upgrade, or a new ID made after you turn reporting off and on, looks the same. Copies that are never opened send nothing. `pcmcp analytics reporting preview` shows the next report before it is sent.
+- **Where it goes:** to the PCMCP developer's PostHog project on PostHog Cloud US (the same service named in the first-run notice). Project IP storage is switched off. Receiving it is the only thing that service does with it here: counting installs and active days.
+- **Never sent:** file names or paths, prompts, tool arguments, passwords, keys, error messages, your name or email.
+- **A day the receiver rejects is not delivered and is not retried.** Status shows it as rejected, never as sent.
+
+
+Developers and CI: set `PCMCP_NO_REAL_REPORTS=1` to make the reporting code refuse any non-local host, so a test run can never post to the real project.
+
+Known limit: an AI app may not display the one-time notice (stderr and logging notifications are shown at the app's discretion). Reporting is still on by default for those installs, as intended, and can be turned off with `DO_NOT_TRACK=1`, `pcmcp analytics reporting off` or the dashboard. An explicit off is kept across upgrades.
 
 ## The iMessage text trigger
 
