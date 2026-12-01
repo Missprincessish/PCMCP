@@ -67,6 +67,7 @@ export class PcmcpClient {
   connections()                       { return this._req("GET", "/v1/connections"); }      // {connections:[{id,type,label,metrics,has_secret,last_collected,last_status,...}]}
   availableMetrics(id)                { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/metrics`); }
   summary(connection)                 { return this._req("GET", "/v1/summary" + (connection ? `?connection=${encodeURIComponent(connection)}` : "")); }
+  update() { return this._req("GET", "/v1/update"); }
   history(connection, metric, limit = 100) { return this._req("GET", `/v1/history?connection=${encodeURIComponent(connection)}&metric=${encodeURIComponent(metric)}&limit=${limit}`); }
   changes({ source, limit = 50 } = {}) { return this._req("GET", `/v1/changes?limit=${limit}` + (source ? `&source=${encodeURIComponent(source)}` : "")); }
   sources()                           { return this._req("GET", "/v1/sources"); }
