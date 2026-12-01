@@ -26,7 +26,8 @@ class GitHub(Connector):
 
     def metrics(self, conn):
         c = [("github.stars", "stars"), ("github.forks", "forks"), ("github.open_issues", "issues"),
-             ("github.watchers", "watchers"), ("github.releases", "releases")]
+             ("github.watchers", "watchers"), ("github.releases", "releases"),
+             ("github.release_asset_downloads", "downloads")]
         out = [{"name": n, "unit": u, "kind": "gauge", "description": f"Repository {u} (public)"} for n, u in c]
         for n, d in (("github.traffic_clones_daily", "Git clones per day (needs your token with push access)"),
                      ("github.traffic_clones_unique_daily", "Unique cloners per day (needs your token)"),
@@ -53,21 +54,26 @@ class GitHub(Connector):
             for name, key in m.items():
                 if name in want and isinstance(d.get(key), int):
                     out.append(make_sample(cid, "github", name, d[key], name.split(".")[1], "gauge", {"repo": repo}))
-        if "github.releases" in want:
+        if "github.releases" in want or "github.release_asset_downloads" in want:
             # page through our own URLs (never a Link header from the response, so the host cannot change)
-            pub, full = 0, True
+            pub, full, dl = 0, True, 0
             for page in range(1, MAX_RELEASE_PAGES + 1):
                 rel = get_json(f"{base}/repos/{repo}/releases?per_page=100&page={page}", hdr)
                 if not isinstance(rel, list):
                     raise ConnectorError("unexpected releases response from GitHub")
                 pub += sum(1 for r in rel if isinstance(r, dict) and not r.get("draft"))
+                dl += sum(a.get("download_count", 0) for r in rel if isinstance(r, dict) and not r.get("draft")
+                          for a in (r.get("assets") or []) if isinstance(a, dict) and isinstance(a.get("download_count"), int))
                 if len(rel) < 100:
                     full = False
                     break
             if full:   # never store a count that is silently short
                 ctx.setdefault("warnings", []).append(f"could not finish counting {repo} releases within {MAX_RELEASE_PAGES} pages ({MAX_RELEASE_PAGES * 100} releases); release count not stored")
             else:
-                out.append(make_sample(cid, "github", "github.releases", pub, "releases", "gauge", {"repo": repo}))
+                if "github.releases" in want:
+                    out.append(make_sample(cid, "github", "github.releases", pub, "releases", "gauge", {"repo": repo}))
+                if "github.release_asset_downloads" in want:     # uploaded release files only; source archives and PyPI are not included
+                    out.append(make_sample(cid, "github", "github.release_asset_downloads", dl, "downloads", "gauge", {"repo": repo}))
         for kind, rows_key in (("clones", "clones"), ("views", "views")):
             names = {f"github.traffic_{kind}_daily": "count", f"github.traffic_{kind}_unique_daily": "uniques"}
             if not (want & set(names)):

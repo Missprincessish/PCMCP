@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 - 2026-11-30
+Added a dashboard you run locally, and optional usage reporting.
+- Dashboard interface built on Angie Wilkinson's RPG3 Figma export, connected to live data; additions marked in ui_src/ (see ui_src/BUILD_AND_PROVENANCE.md).
+- Dashboard: `pcmcp analytics serve` now also serves the interface at its own address (no separate app to run). Pair with the Allow button.
+- Development page leads with total downloads since the first saved day (with the day it was last saved and any missing days), then daily and returning installs, then per-day breakdowns. Installs show "Not connected" until you connect your own PostHog project. PyPI and GitHub release-file counts are separate sources and never summed.
+- The server re-reads your connections about every 6 hours while it runs (`--auto-collect`, 0 = off). Daily download counts are kept past the 90-day prune.
+- Usage reporting: on by default after a one-time notice (terminal stderr, or an MCP logging notification when an AI app starts the server), easy to turn off (command, dashboard toggle, `DO_NOT_TRACK`). One pseudonymous report per day of use. Off stops sending. Reports go to PostHog (US cloud).
+- New `github.release_asset_downloads` metric, and an owner-side PostHog reader (your own key, your own project).
+- Fixes found in testing: concurrent runs no longer create duplicate reports for one day, turning reporting off during a send is respected, a rejected day is never counted as sent, and the first-run notice lists every field.
+- Needs Python 3.9 or newer (tested on 3.9 and 3.10). Browser check: Chrome and Firefox. Safari not tested.
+
 ## 1.3.0 - 2026-11-29
 Added `pcmcp analytics`: one shared state engine with connectors, read-only and local by default.
 - Connectors: local folder watcher, PyPI downloads (public) and GitHub repo stats (public), tested against the real services. Experimental, fixture-tested only: YouTube (your own key), GitHub traffic (your own token), generic MCP (stdio, read-only tools).

@@ -24,6 +24,26 @@ from ..util import append_jsonl, canonical_json, now_iso, sha256_bytes
 COMPARISONS = ("changed", "added", "removed", "above", "below", "pct_change_gte")
 
 
+def threshold_alerting(comparison, field, threshold, prev_fields, cur_fields):
+    """The one numeric comparison, shared by rule firing and the SideQuest game layer.
+    State semantics: is the condition true OF THESE READINGS (rule firing adds its own crossing check).
+    Returns True/False, or None when it cannot be evaluated (missing/non-numeric current value,
+    or pct_change_gte without a usable previous reading - a percent change is only real against a prior reading)."""
+    cv = (cur_fields or {}).get(field)
+    if not isinstance(cv, (int, float)) or isinstance(cv, bool):
+        return None
+    if comparison == "above":
+        return cv > threshold
+    if comparison == "below":
+        return cv < threshold
+    if comparison == "pct_change_gte":
+        pv = (prev_fields or {}).get(field)
+        if not isinstance(pv, (int, float)) or isinstance(pv, bool) or pv == 0:
+            return None
+        return abs(cv - pv) / abs(pv) * 100 >= threshold
+    return None
+
+
 def observation(entity: str, fields: dict, observed_at: str | None = None, entity_type: str = "entity") -> dict:
     """Normalized form every adapter produces. fields: flat {name: str|int|float|bool}."""
     clean = {}
@@ -91,17 +111,20 @@ class Core:
             if f and c == "changed" and (prev_fields or {}).get(f) == (cur_fields or {}).get(f):
                 return None
             return f"{c}"
-        pv, cv = (prev_fields or {}).get(f), (cur_fields or {}).get(f)
+        cv = (cur_fields or {}).get(f)
         if not isinstance(cv, (int, float)) or isinstance(cv, bool):
             return None
+        now = threshold_alerting(c, f, t, prev_fields, cur_fields)
+        before = threshold_alerting(c, f, t, None, prev_fields)
+        if not now or before:
+            return None                                   # rules fire on the crossing, not on a continuing state
         if c == "above":
-            return f"{f} {cv} above {t}" if cv > t and not (isinstance(pv, (int, float)) and pv > t) else None
+            return f"{f} {cv} above {t}"
         if c == "below":
-            return f"{f} {cv} below {t}" if cv < t and not (isinstance(pv, (int, float)) and pv < t) else None
-        if c == "pct_change_gte" and isinstance(pv, (int, float)) and pv != 0:
-            pct = abs(cv - pv) / abs(pv) * 100
-            return f"{f} moved {pct:.1f}% ({pv} to {cv})" if pct >= t else None
-        return None
+            return f"{f} {cv} below {t}"
+        pv = (prev_fields or {}).get(f)
+        pct = abs(cv - pv) / abs(pv) * 100
+        return f"{f} moved {pct:.1f}% ({pv} to {cv})"
 
     # -- the one comparison path -------------------------------------------
     def ingest(self, source: str, observations: list, complete: bool = False) -> dict:

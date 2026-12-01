@@ -208,7 +208,7 @@ def cmd_serve(args):
     from . import api
     cfg = config_mod.load(args.config)
     port, origins, manage = _api_settings(cfg, args)
-    api.serve(cfg, config_mod.data_paths(cfg), port, origins, manage)
+    api.serve(cfg, config_mod.data_paths(cfg), port, origins, manage, auto_collect_hours=getattr(args, 'auto_collect', 6))
 
 
 def cmd_service_plist(args):
@@ -242,9 +242,38 @@ def cmd_telemetry(args):
             print("new install id:", telemetry.rotate_install_token(eng.paths))
             return
         p = telemetry.preview(cfg, eng.paths, eng, _version())
-        _out(args, p, json.dumps(p, indent=2) + "\n\nThis build has no sender and no destination. Nothing is sent.")
+        _out(args, p, json.dumps(p, indent=2) + "\n\nThis older consent preview is NOT what usage reporting sends. See `pcmcp analytics reporting preview` for the real reports.")
     finally:
         eng.close()
+
+
+def cmd_reporting(args):
+    from . import reporting
+    paths = config_mod.data_paths(config_mod.load(args.config))
+    if args.action in ("on", "off"):
+        try:
+            reporting.acknowledge(paths, args.action)
+        except reporting.LockBusy:
+            print("Another PCMCP process is changing reporting right now. Try again in a moment."); raise SystemExit(1)
+        print("Usage reporting is now %s." % args.action.upper() + (" Nothing was sent. No destination is configured in this build." if args.action == "on" and not reporting.DESTINATION else ""))
+        return
+    if args.action == "preview":
+        if not reporting.active(paths):
+            print("Reporting is not active, so nothing would be sent.")
+            return
+        print(json.dumps(reporting.preview_event(paths, _version()), indent=2))
+        return
+    if args.action == "history":
+        rows = reporting.history(paths)
+        if not rows:
+            print("Nothing has been sent yet, so there is no history.")
+            return
+        print("Readable history of what reporting actually did (newest first). 'sent' = delivered; 'rejected' = NOT delivered, never retried.")
+        print(json.dumps(rows, indent=2))
+        return
+    st = reporting.status(paths)
+    print(reporting.notice_text() + reporting.no_dest_note())
+    print(json.dumps(st, indent=2))
 
 
 def add_parser(sub):
@@ -284,6 +313,8 @@ def add_parser(sub):
     s.add_argument("--port", type=int, default=None)
     s.add_argument("--origin", action="append", help="exact browser origin allowed to call the API, e.g. https://your.site (repeatable, no wildcard)")
     s.add_argument("--allow-manage", action="store_true", help="also allow add/choose metrics/collect/remove over the API (no mcp, no api_base, no file: secrets)")
+    s.add_argument("--auto-collect", type=int, default=6, help="re-read your connections every N hours while the server runs so daily counts keep being saved (default 6, 0 = off)")
     s = p("service-plist", cmd_service_plist, "print (do not install) a macOS LaunchAgent that starts the local API at login")
     s.add_argument("--port", type=int, default=None); s.add_argument("--origin", action="append"); s.add_argument("--allow-manage", action="store_true")
+    s = p("reporting", cmd_reporting, "usage reporting: status, on, off, or preview the exact event"); s.add_argument("action", choices=["status", "on", "off", "preview", "history"], nargs="?", default="status")
     s = p("telemetry", cmd_telemetry, "opt-in usage telemetry: local preview only"); s.add_argument("action", choices=["preview", "rotate-id"], nargs="?", default="preview")
