@@ -20,9 +20,9 @@ export const LIVE_MAP: Record<string, { type: string; field?: { key: string; lab
   youtube: { type: 'youtube', field: { key: 'channel_id', label: 'Channel ID (starts with UC)', placeholder: 'UC...' }, blurb: 'Public channel stats. Needs a YouTube API key you enter on this computer' },
 }
 export const NO_CONNECTOR_NOTE: Record<string, string> = {
-  ai: 'No real connector for AI agents yet. Demo data only.',
-  ads: 'Google Ads is not connected: no tested connector and no sign-in exists yet. Demo data only.',
-  business: 'No real connector for business analytics yet. Demo data only.',
+  ai: 'No real connector for AI agents yet.',
+  ads: 'Google Ads is not connected: no tested connector and no sign-in exists yet.',
+  business: 'No real connector for business analytics yet.',
 }
 
 const NAMES: Record<string, string> = {
@@ -166,6 +166,7 @@ export function LiveCardBlock({ territory, name, openModal, notify }: { territor
     const storedRows = L.latest.filter((r: any) => r.connection === conn.id && conn.metrics.includes(r.metric))
     return <div data-live-card={territory} data-live-state={tag}>
       <div className="permission-row"><span><b style={{ color: tag === 'ok' || tag === 'partial' ? '#8cff66' : '#f3b95f' }}>{tag === 'ok' || tag === 'partial' ? 'LIVE' : tag === 'pending' ? 'SET UP' : tag === 'paused' ? 'PAUSED' : 'LAST KNOWN'}</b> · {conn.metrics.length} metric{conn.metrics.length === 1 ? '' : 's'} selected · {conn.type === 'files' ? `${L.tracked[conn.id] ?? 'unknown number of'} items watched (states, not metric values)` : `${storedRows.length} value${storedRows.length === 1 ? '' : 's'} stored for ${new Set(storedRows.map((r: any) => r.metric)).size} of them`} · {tag === 'ok' ? 'reading fine' : tag === 'partial' ? 'partly read, see Read now' : tag === 'pending' ? 'not read yet' : tag === 'paused' ? 'paused: kept, never read' : tag === 'skipped' ? 'needs a key' : tag === 'error' ? 'last read failed' : tag}</span><small>Last read {ago(conn.last_collected)}</small></div>
+      {tag === 'pending' && <p className="real-note" data-live-hint>Not LIVE yet. Press <b>Choose metrics</b>, pick what to track, then press <b>Save choices and read now</b> (or press <b>Read now</b> here).</p>}
       <div className="connection-actions">
         <button onClick={() => openModal({ live: true, eyebrow: 'LIVE CONNECTION · YOUR PCMCP', title: `${name}: choose metrics`, content: <AddLive territory={territory} existing={conn} close={() => openModal(null)} notify={notify} /> })}>Choose metrics</button>
         {L.manage && <button data-live-action="pause" onClick={async () => { try { await L.client.setEnabled(conn.id, !conn.enabled); await L.refresh(); notify(conn.enabled ? `${name} paused. Its settings and stored history stay on this computer; nothing is read while paused.` : `${name} resumed.`) } catch (e: any) { notify(e.message) } }}>{conn.enabled ? 'Pause' : 'Resume'}</button>}
@@ -250,11 +251,11 @@ export function AddLive({ territory, existing, close, notify }: { territory: str
 }
 
 // Same chart classes as the designed performance chart, drawn from real stored history.
-export function LiveHistory({ territory }: { territory: string }) {
+export function LiveHistory({ territory, range }: { territory: string; range?: string }) {
   const L = useLive(); const conn = L.connectionFor(territory)
   const [rows, setRows] = useState<{ ts: string; value: number }[]>([]); const [metric, setMetric] = useState<string>(''); const [unit, setUnit] = useState('')
   const first = conn && (L.latest.find(s => s.connection === conn.id && conn.metrics.includes(s.metric)))
-  useEffect(() => { let on = true; (async () => { if (!conn || !first) { setRows([]); return } setMetric(first.metric); setUnit(first.unit); try { const h: any = await L.client.history(conn.id, first.metric, 60); if (on) setRows([...h.history].reverse()) } catch { /* keep empty */ } })(); return () => { on = false } }, [conn?.id, first?.metric, first?.ts])  // eslint-disable-line
+  useEffect(() => { let on = true; (async () => { if (!conn || !first) { setRows([]); return } setMetric(first.metric); setUnit(first.unit); try { const h: any = await L.client.history(conn.id, first.metric, range ? 1000 : 60); const days = range === '7 days' ? 7 : range === '30 days' ? 30 : range === '90 days' ? 90 : range === '12 months' ? 365 : 0; const cut = days ? Date.now() - days * 86400000 : 0; if (on) setRows([...h.history].reverse().filter((r: any) => !cut || Date.parse(r.ts) >= cut)) } catch { /* keep empty */ } })(); return () => { on = false } }, [conn?.id, first?.metric, first?.ts, range])  // eslint-disable-line
   if (!conn) return null
   if (rows.length < 2) return <div className="performance-chart"><div className="legend"><span><i className="green" />{first ? metricLabel(metric) : 'No metric read yet'} <b>{first ? formatValue(first.value, first.unit) : ''}</b></span></div><p style={{ padding: 16, opacity: .7 }}>{rows.length === 1 ? 'One reading stored. The line appears after the second reading.' : 'Read this connection to start building history. PCMCP keeps it on this computer.'}</p></div>
   const vs = rows.map(r => r.value), lo = Math.min(...vs), hi = Math.max(...vs)

@@ -487,6 +487,9 @@ def route(srv, method, path, q, body, auth=None):
         if method == "GET":
             if parts == ["health"]:
                 return 200, {"ok": True, "api": "pcmcp.analytics", "version": 1, "manage": srv.allow_manage}
+            if parts == ["update"]:
+                from . import update
+                return 200, update.check(_version())
             if parts == ["contract"]:
                 return 200, CONTRACT
             if parts == ["connectors"]:
