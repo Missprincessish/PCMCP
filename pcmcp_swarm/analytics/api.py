@@ -655,7 +655,7 @@ def route(srv, method, path, q, body, auth=None):
                 con = connectors.get(c["type"])
                 if con.auth not in ("token", "api_key") or c["type"] == "mcp":
                     raise ApiError(400, "this connection type does not take a key")
-                host = urlparse((c.get("params") or {}).get("api_base") or "https://" + con.default_host).hostname
+                host = urlparse((c.get("params") or {}).get("api_base") or "https://" + (con.key_host(c.get("params") or {}) if hasattr(con, "key_host") else con.default_host)).hostname
                 t = srv.mint_pending(kind="secret", connection=c["id"], label=c["label"], host=host)
                 return 200, {"url": f"http://127.0.0.1:{srv.port}/secret?t={t}", "expires_in": PENDING_TTL}
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "collect":

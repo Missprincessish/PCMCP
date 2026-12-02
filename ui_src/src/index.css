@@ -352,3 +352,5 @@ button { transition: .2s ease; }
 .sources-page .connection-card header { align-items:center; gap:8px; } .sources-page .connection-card a { color:#8cff66; }
 
 .app.no-anim *, .app.no-anim *::before, .app.no-anim *::after { animation:none !important; transition:none !important; }
+
+.all-numbers { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:10px; margin-top:8px; }

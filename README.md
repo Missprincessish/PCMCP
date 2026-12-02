@@ -95,8 +95,8 @@ What you can track:
 - **Development:** PyPI downloads for any package, plus installs and returning installs from your own PostHog project (test installs excluded).
 - **GitHub, YouTube:** public stats; traffic and YouTube need your own key, typed on a page from your own computer.
 - **AI Agents:** sessions and messages per agent and per project, if you use [deja-vu](https://github.com/vshulcz/deja-vu) (MIT, by Vladislav Shulcz; PCMCP calls it, it doesn't include it).
-- **Advertising:** Facebook & Instagram ads (Meta Ads), Instagram and TikTok accounts with your own keys, and any other ad platform (Google Ads, TikTok Ads, LinkedIn...) through a CSV export.
-- **Business:** Stripe sales (restricted read-only key) and any sales platform's CSV export, plus a downloads → installs → returning funnel.
+- **Advertising, social and email:** Facebook & Instagram ads (Meta Ads), Instagram, TikTok, Threads, Facebook Page, Pinterest and Mailchimp with your own keys, and any other platform (Google Ads, TikTok Ads, LinkedIn, X...) through a CSV export.
+- **Business:** Stripe (restricted read-only key), Shopify, Gumroad, Plausible website visitors, and any sales platform's CSV export, plus a downloads → installs → returning funnel.
 
 Also: watch rules and alerts (Mac notifications), **Generate report** shown right in the page (download or print if you want), a weekly report saved to Documents/PCMCP Reports, custom dashboards, and a SideQuest game mode driven by the same real data.
 

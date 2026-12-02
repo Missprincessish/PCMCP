@@ -10,16 +10,17 @@ export type Report = { title: string; range: string; generated: string; sections
 const SECTIONS: [string, string, string[], string][] = [
   ['health', 'Health summary', ['local'], 'System Health is not connected'],
   ['files', 'Files & Storage', ['files'], 'No folders are watched'],
-  ['growth', 'Growth and engagement', ['pypi', 'github', 'youtube', 'instagram', 'tiktok'], 'No growth source (PyPI, GitHub, YouTube, Instagram, TikTok) is connected'],
+  ['growth', 'Growth and engagement', ['pypi', 'github', 'youtube', 'instagram', 'tiktok', 'threads', 'facebook_page', 'pinterest'], 'No growth source (PyPI, GitHub, YouTube, Instagram, TikTok, Threads, Facebook Page, Pinterest) is connected'],
+  ['web', 'Website and email', ['plausible', 'mailchimp'], 'No website (Plausible) or email list (Mailchimp) is connected'],
   ['installs', 'Installs and returning users', ['posthog'], 'Install counting is not connected'],
   ['ads', 'Advertising', ['meta_ads', 'csv_ads'], 'No ad account or ad export is connected'],
-  ['business', 'Business', ['stripe', 'csv_business'], 'No sales source is connected'],
+  ['business', 'Business', ['stripe', 'shopify', 'gumroad', 'csv_business'], 'No sales source is connected'],
   ['agents', 'AI agents', ['deja'], 'No AI agent source is connected'],
 ]
 
 export function buildReport(L: ReturnType<typeof useLive>, range: string, pick: string[]): Report {
   const sections: Section[] = SECTIONS.filter(([id]) => pick.includes(id)).map(([id, title, types, why]) => {
-    const sources = L.connections.filter(c => types.includes(c.type)).map(c => ({
+    const sources = L.connections.filter(c => types.includes(c.type) || (c.type === 'csv' && types.includes('csv_' + String((c.params as any)?.kind || 'other')))).map(c => ({
       label: c.label, type: c.type, status: String(c.last_status || 'not read yet'), last: c.last_collected || '',
       rows: L.latest.filter(r => r.connection === c.id && c.metrics.includes(r.metric))
         .map(r => ({ metric: metricLabel(r.metric) + ((r as any).dims?.day ? ` (${(r as any).dims.day})` : ''), value: formatValue(r.value, r.unit), read: r.ts })),
@@ -46,7 +47,7 @@ function save(name: string, data: string, type: string) {
 
 export function ReportBuilder({ range, notify }: { range: string; notify: (s: string) => void }) {
   const L = useLive()
-  const [pick, setPick] = useState(['health', 'files', 'growth', 'installs', 'ads', 'business', 'agents', 'goals'])
+  const [pick, setPick] = useState(['health', 'files', 'growth', 'web', 'installs', 'ads', 'business', 'agents', 'goals'])
   const [report, setReport] = useState<Report | null>(null)
   const toggle = (id: string) => setPick(pick.includes(id) ? pick.filter(x => x !== id) : [...pick, id])
   const generate = async () => {
@@ -66,6 +67,20 @@ export function ReportBuilder({ range, notify }: { range: string; notify: (s: st
       </div>)}</section>)}
   </div>
   return <div className="report-builder"><p>Pick the sections, then Generate. The report appears right here; downloading it is optional. It contains only real readings from your PCMCP; a section with nothing to show says why.</p>
-    {[['health', 'Health summary'], ['files', 'Files & Storage'], ['growth', 'Growth and engagement'], ['installs', 'Installs and returning users'], ['ads', 'Advertising'], ['business', 'Business'], ['agents', 'AI agents'], ['goals', 'Goal progress']].map(([id, label]) => <button className={pick.includes(id) ? 'selected' : ''} key={id} onClick={() => toggle(id)}><i>{pick.includes(id) ? '✓' : ''}</i><span>{label}</span></button>)}
+    {[['health', 'Health summary'], ['files', 'Files & Storage'], ['growth', 'Growth and engagement'], ['web', 'Website and email'], ['installs', 'Installs and returning users'], ['ads', 'Advertising'], ['business', 'Business'], ['agents', 'AI agents'], ['goals', 'Goal progress']].map(([id, label]) => <button className={pick.includes(id) ? 'selected' : ''} key={id} onClick={() => toggle(id)}><i>{pick.includes(id) ? '✓' : ''}</i><span>{label}</span></button>)}
     <button className="primary-button" data-generate-report disabled={!pick.length} onClick={generate}>Generate report</button></div>
+}
+
+// Overview: every connected source's latest numbers, right on the page. Saving a report is optional, never needed to see them.
+export function AllNumbers({ range }: { range: string }) {
+  const L = useLive()
+  if (L.status !== 'paired' || !L.connections.length) return null
+  const r = buildReport(L, range, ['health', 'files', 'growth', 'web', 'installs', 'ads', 'business', 'agents'])
+  const shown = r.sections.filter(s => !s.empty)
+  const missing = r.sections.filter(s => s.empty).map(s => s.title)
+  return <section className="activity-section" data-all-numbers><div className="activity-title"><div><span>LIVE · EVERY NUMBER FROM YOUR PCMCP</span><h3>All your numbers</h3></div></div>
+    <div className="all-numbers">{shown.map(s => <div key={s.id} className="report-section" data-numbers-section={s.id}><h3>{s.title}</h3>{s.sources.map((src, i) => <div key={i} className="report-source">
+      <b>{src.label}</b> <small>{src.type} · last read {ago(src.last)}{/^(error|partial)/.test(src.status) ? ` · ${src.status.slice(0, 120)}` : ''}</small>
+      {src.rows.length ? <table><tbody>{src.rows.slice(0, 40).map((x, j) => <tr key={j}><td>{x.metric}</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{x.value}</td></tr>)}</tbody></table> : <p className="real-note">No values stored yet. Open its page and press Read now.</p>}</div>)}</div>)}</div>
+    {missing.length > 0 && <p className="real-note">Not connected yet: {missing.join(', ')}. Use Add Connection to connect them.</p>}</section>
 }

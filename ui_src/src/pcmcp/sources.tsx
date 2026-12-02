@@ -16,17 +16,24 @@ export const SOURCE_OPTIONS: Record<string, Opt[]> = {
     { type: 'meta_ads', title: 'Facebook & Instagram ads', blurb: 'Spend, impressions, clicks and reach per day from your Meta Ads account.', fields: [{ key: 'ad_account', label: 'Ad account ID', placeholder: 'act_1234567890' }], key: 'Meta access token with ads_read', help: ['Get a token', 'https://developers.facebook.com/docs/marketing-api/get-started'] },
     { type: 'instagram', title: 'Instagram account', blurb: 'Followers, posts, and likes and comments on your latest posts.', fields: [], key: 'Instagram access token', help: ['Get a token', 'https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/get-started'] },
     { type: 'tiktok', title: 'TikTok account', blurb: 'Followers, total likes, videos and views on your latest videos.', fields: [], key: 'TikTok access token', help: ['Get a token', 'https://developers.tiktok.com/doc/display-api-get-started'] },
+    { type: 'facebook_page', title: 'Facebook Page', blurb: 'Page followers and likes.', fields: [{ key: 'page_id', label: 'Page ID', placeholder: '1234567890' }], key: 'Facebook Page access token', help: ['Get a Page token', 'https://developers.facebook.com/docs/pages-api/getting-started'] },
+    { type: 'threads', title: 'Threads account', blurb: 'Followers, plus views, likes, replies and reposts over the last 30 days.', fields: [], key: 'Threads access token', help: ['Get a token', 'https://developers.facebook.com/docs/threads/get-started'] },
+    { type: 'pinterest', title: 'Pinterest account', blurb: 'Followers, monthly views and pins.', fields: [], key: 'Pinterest access token', help: ['Get a token', 'https://developers.pinterest.com/docs/getting-started/set-up-app/'] },
+    { type: 'mailchimp', title: 'Email list (Mailchimp)', blurb: 'Subscribers and open rate for each list.', fields: [{ key: 'datacenter', label: 'Data center (end of your API key, e.g. us21)', placeholder: 'us21' }], key: 'Mailchimp API key', help: ['Make an API key', 'https://mailchimp.com/help/about-api-keys/'] },
     { type: 'csv', title: 'Any ad platform (CSV export)', blurb: 'Google Ads, TikTok Ads, LinkedIn, Pinterest, Snapchat… Export a report by day as CSV and point PCMCP at the file. Export again to the same file to update.', fields: [{ key: 'file', label: 'CSV file', placeholder: '~/Downloads/campaign-report.csv', kind: 'file' }], fixed: { kind: 'ads' }, help: CSV_HELP },
   ],
   business: [
     { type: 'stripe', title: 'Stripe sales', blurb: 'Money from charges, number of charges and refunds per day (last 30 days).', fields: [], key: 'Stripe restricted key (read-only Balance transactions)', help: ['Make a restricted key', 'https://docs.stripe.com/keys#limit-access'] },
+    { type: 'shopify', title: 'Shopify store', blurb: 'Orders and order totals per day (last 30 days).', fields: [{ key: 'shop', label: 'Store name (before .myshopify.com)', placeholder: 'my-store' }], key: 'Shopify Admin API access token (read_orders)', help: ['Make a token', 'https://help.shopify.com/en/manual/apps/app-types/custom-apps'] },
+    { type: 'gumroad', title: 'Gumroad sales', blurb: 'Sales and money per day (last 30 days).', fields: [], key: 'Gumroad access token', help: ['Make a token', 'https://gumroad.com/api'] },
+    { type: 'plausible', title: 'Website visitors (Plausible)', blurb: 'Visitors and page views per day for your site.', fields: [{ key: 'site', label: 'Site (as in Plausible)', placeholder: 'example.com' }], key: 'Plausible API key', help: ['Make an API key', 'https://plausible.io/docs/stats-api'] },
     { type: 'csv', title: 'Any sales platform (CSV export)', blurb: 'Shopify, Gumroad, Etsy, PayPal, a spreadsheet… Export orders or sales by day as CSV and point PCMCP at the file.', fields: [{ key: 'file', label: 'CSV file', placeholder: '~/Downloads/orders.csv', kind: 'file' }], fixed: { kind: 'business' }, help: CSV_HELP },
   ],
 }
 export const PAGE_TITLES: Record<string, [string, string]> = {
   ai: ['AI Agents', 'How much your AI agents work, per agent and per project. Real counts from this computer.'],
-  ads: ['Advertising', 'Your ads and social accounts in one place: Meta ads, Instagram, TikTok, and any other platform through a CSV export. YouTube has its own page.'],
-  business: ['Business Analytics', 'Sales from Stripe or any platform\'s CSV export, plus your own download → install → returning funnel when PyPI and install counting are connected.'],
+  ads: ['Advertising', 'Your ads, social accounts and email list in one place: Meta ads, Instagram, TikTok, Threads, Facebook Page, Pinterest, Mailchimp, and any other platform (Google Ads, LinkedIn, X…) through a CSV export. YouTube has its own page.'],
+  business: ['Business Analytics', 'Sales from Stripe, Shopify, Gumroad or any platform\'s CSV export, website visitors from Plausible, plus your own download → install → returning funnel when PyPI and install counting are connected.'],
 }
 
 export const typesFor = (t: string) => (SOURCE_OPTIONS[t] || []).map(o => o.type)

@@ -35,7 +35,7 @@ export const LIVE_MAP: Record<string, { type: string; field?: { key: string; lab
   youtube: { type: 'youtube', field: { key: 'channel_id', label: 'Channel ID (starts with UC)', placeholder: 'UC...' }, blurb: 'Public channel stats. Needs a YouTube API key you enter on this computer' },
 }
 // Pages with several possible sources (each its own card). 'csv:ads' = a CSV import marked for that page.
-export const MULTI_MAP: Record<string, string[]> = { ai: ['deja'], ads: ['meta_ads', 'instagram', 'tiktok', 'csv:ads'], business: ['stripe', 'csv:business'] }
+export const MULTI_MAP: Record<string, string[]> = { ai: ['deja'], ads: ['meta_ads', 'instagram', 'tiktok', 'facebook_page', 'threads', 'pinterest', 'mailchimp', 'csv:ads'], business: ['stripe', 'shopify', 'gumroad', 'plausible', 'csv:business'] }
 export const NO_CONNECTOR_NOTE: Record<string, string> = {}
 const inMulti = (t: string, c: Connection) => (MULTI_MAP[t] || []).some(x => { const [ty, kind] = x.split(':'); return c.type === ty && (!kind || (c.params as any)?.kind === kind) })
 export const ALL_TERRITORIES = () => [...Object.keys(LIVE_MAP), ...Object.keys(MULTI_MAP)]
@@ -49,6 +49,10 @@ const NAMES: Record<string, string> = {
   'agents.sessions': 'Sessions, all agents', 'agents.messages': 'Messages, all agents', 'agents.sessions_by_agent': 'Sessions', 'agents.messages_by_agent': 'Messages',
   'agents.sessions_by_project': 'Sessions in project', 'agents.memory_recalls': 'Memory recalls (deja)',
   'ads.spend_daily': 'Ad spend', 'ads.impressions_daily': 'Impressions', 'ads.clicks_daily': 'Clicks', 'ads.reach_daily': 'Reach',
+  'facebook.page_followers': 'Page followers', 'facebook.page_likes': 'Page likes', 'threads.followers': 'Threads followers', 'threads.views_30d': 'Views (30 days)', 'threads.likes_30d': 'Likes (30 days)', 'threads.replies_30d': 'Replies (30 days)', 'threads.reposts_30d': 'Reposts (30 days)',
+  'pinterest.followers': 'Pinterest followers', 'pinterest.monthly_views': 'Monthly views', 'pinterest.pins': 'Pins', 'web.visitors_daily': 'Visitors', 'web.pageviews_daily': 'Page views', 'email.subscribers': 'Subscribers', 'email.open_rate': 'Open rate',
+  'instagram.followers': 'Instagram followers', 'instagram.following': 'Following', 'instagram.posts': 'Posts', 'instagram.recent_likes': 'Likes on latest 25 posts', 'instagram.recent_comments': 'Comments on latest 25 posts',
+  'tiktok.followers': 'TikTok followers', 'tiktok.likes_total': 'Total likes', 'tiktok.videos': 'Videos', 'tiktok.recent_views': 'Views on latest 20 videos',
   'sales.revenue_daily': 'Sales', 'sales.orders_daily': 'Charges', 'sales.refunds_daily': 'Refunds',
   'files.count': 'Files', 'files.total_bytes': 'Total size', 'files.changed_24h': 'Files changed in the last 24 h',
 }
