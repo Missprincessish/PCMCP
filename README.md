@@ -11,7 +11,7 @@ PCMCP provides deterministic, owner-controlled computer operations through MCP, 
 
 **Start on Mac. Continue anywhere. Send it back. Nothing gets lost.**
 
-[![PyPI](https://img.shields.io/pypi/v/pcmcp)](https://pypi.org/project/pcmcp/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/pcmcp)](https://pypi.org/project/pcmcp/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![PCMCP on Glama](https://glama.ai/mcp/servers/Missprincessish/PCMCP/badges/score.svg)](https://glama.ai/mcp/servers/Missprincessish/PCMCP)
 
 [![PCMCP MCP server](https://mcprush.com/badge/pcmcp/card.svg)](https://mcprush.com/to/pcmcp?ref=badge)
 
