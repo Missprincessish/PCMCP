@@ -484,6 +484,7 @@ def _notifications(srv, limit) -> list:
     eng = srv.engine()
     try:
         out = []
+        names = {c["id"]: c["label"] for c in eng.list()}
         for r in read_jsonl(eng.dir / "receipts.jsonl"):
             k, at, src = r.get("kind"), r.get("at"), r.get("source")
             if k == "alert":
@@ -493,7 +494,7 @@ def _notifications(srv, limit) -> list:
                             "severity": "alert"})
             elif k == "source_inaccessible":
                 out.append({"id": f"inaccessible:{src}:{at}", "at": at, "kind": "source_inaccessible", "source": src,
-                            "title": f"{src} could not be read",
+                            "title": f"{names.get(src, src)} could not be read",
                             "detail": r.get("error") or "last read failed; stored values stay as last known",
                             "severity": "warning"})
         return out[-limit:][::-1]
@@ -625,6 +626,12 @@ def route(srv, method, path, q, body, auth=None):
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "collect":
                 with _LOCK:
                     return 200, {"results": eng.collect(parts[1])}
+            if len(parts) == 3 and parts[0] == "connections" and parts[2] == "meta":
+                b = body or {}
+                if set(b) - {"label", "project"}:
+                    raise ApiError(400, "only label and project can be changed here")
+                with _LOCK:
+                    return 200, _public_connection(eng.update_meta(parts[1], b.get("label"), b.get("project")))
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "enabled":
                 en = (body or {}).get("enabled")
                 if not isinstance(en, bool):

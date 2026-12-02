@@ -295,3 +295,46 @@ button { transition: .2s ease; }
 .update-notice a { color:#8cff66; } .update-notice button { margin-left:auto; padding:4px 10px; background:#132014; border:1px solid #3c5c38; color:#a9ff8b; border-radius:4px; }
 .empty-state { display:grid; gap:6px; justify-items:start; padding:16px; border:1px dashed #2b3a2d; border-radius:6px; color:#9aa59d; font-size:11px; line-height:1.4; }
 .empty-state b { color:#cfd8d1; font-size:12px; } .empty-state svg { color:#5c8a58; }
+
+/* 1.5.0: status pills — Tracking / Not connected / No connector yet must look different at a glance (shape + colour + word) */
+.status-pill { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; font:700 9px Inter; letter-spacing:.08em; white-space:nowrap; }
+.status-pill i { width:7px; height:7px; border-radius:50%; flex:none; }
+.status-pill.tracking { color:#0b1a07; background:#8cff66; }
+.status-pill.tracking i { background:#0b1a07; box-shadow:0 0 0 2px #8cff6688; animation:pill-pulse 1.6s ease-in-out infinite; }
+.status-pill.notconnected { color:#f3b95f; background:transparent; border:1.5px dashed #f3b95f; }
+.status-pill.notconnected i { border:1.5px solid #f3b95f; }
+.status-pill.noconnector { color:#8b938d; background:repeating-linear-gradient(135deg,#1a1e1b 0 4px,#232825 4px 8px); border:1px solid #39413b; }
+.status-pill.noconnector i { background:transparent; border-radius:1px; width:8px; height:2px; background:#8b938d; }
+.status-pill.error { color:#fff; background:#b3362f; } .status-pill.error i { background:#fff; border-radius:1px; transform:rotate(45deg); }
+.status-pill.paused { color:#cdd6cf; background:#2a302c; border:1px solid #4a534d; } .status-pill.paused i { width:6px; height:8px; border-radius:0; border-left:2px solid #cdd6cf; border-right:2px solid #cdd6cf; }
+.status-pill.pending { color:#55b9f3; border:1.5px solid #55b9f3; } .status-pill.pending i { border:1.5px solid #55b9f3; border-top-color:transparent; animation:pill-spin 1s linear infinite; }
+@keyframes pill-pulse { 50% { box-shadow:0 0 0 4px #8cff6622; } } @keyframes pill-spin { to { transform:rotate(360deg); } }
+.connection-card.state-tracking { border-color:#3c7a32; box-shadow:inset 3px 0 0 #8cff66; }
+.connection-card.state-notconnected { border-style:dashed; border-color:#6b5a22; }
+.connection-card.state-noconnector { opacity:.6; background:repeating-linear-gradient(135deg,#0f1210 0 10px,#121613 10px 20px); }
+.connection-card.state-error { border-color:#7a2d28; box-shadow:inset 3px 0 0 #ff6b62; }
+.connection-card header>span.status-pill { font-size:9px; letter-spacing:.08em; padding:3px 8px; }
+
+/* Files & Storage: project tabs and folder cards */
+.files-page .project-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:12px 0; }
+.project-tabs button { padding:7px 12px; background:#111613; border:1px solid #2b332e; border-radius:6px 6px 0 0; color:#a9b4ac; font-size:11px; }
+.project-tabs button.active { color:#0b1a07; background:#8cff66; border-color:#8cff66; font-weight:700; }
+.project-tabs button em { font-style:normal; opacity:.7; margin-left:5px; }
+.project-tabs form { display:flex; gap:4px; } .project-tabs input { width:150px; padding:6px 8px; background:#0b100c; border:1px solid #2b332e; border-radius:4px; font-size:11px; }
+.folder-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:10px; }
+.folder-card { padding:14px; background:#101411; border:1px solid #252c27; border-radius:6px; display:grid; gap:9px; }
+.folder-card.state-error { border-color:#7a2d28; box-shadow:inset 3px 0 0 #ff6b62; } .folder-card.state-tracking { box-shadow:inset 3px 0 0 #8cff66; }
+.folder-card header { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; }
+.folder-card h3 { margin:0; font-size:15px; } .folder-card .tab-chip { font-size:10px; color:#9aa59d; }
+.folder-card code { font-size:10.5px; color:#9aa59d; word-break:break-all; }
+.folder-card .folder-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+.folder-card .folder-stats div { padding:7px; background:#0b100c; border:1px solid #222a24; border-radius:4px; display:grid; gap:2px; }
+.folder-card .folder-stats span { font-size:9px; color:#7f8a83; letter-spacing:.06em; } .folder-card .folder-stats strong { font-size:15px; }
+.folder-card .why { padding:8px 10px; background:#2a1412; border:1px solid #7a2d28; border-radius:4px; color:#ffd0cc; font-size:11px; line-height:1.45; }
+.folder-card .warn { padding:8px 10px; background:#2a2412; border:1px solid #6b5a22; border-radius:4px; color:#f3e2a0; font-size:11px; line-height:1.45; }
+.folder-card .connection-actions button { font-size:10px; }
+.add-folder { display:grid; grid-template-columns:1fr 1.6fr 1fr auto auto; gap:8px; align-items:end; padding:12px; margin-bottom:12px; background:#0f1511; border:1px solid #2b3a2d; border-radius:6px; }
+.add-folder label { display:grid; gap:4px; font-size:10px; color:#9aa59d; } .add-folder input, .add-folder select { padding:8px 10px; background:#0b100c; border:1px solid #2b332e; border-radius:4px; font-size:12px; color:inherit; }
+.add-folder .err { grid-column:1/-1; color:#ffb3ad; font-size:11px; }
+
+.folder-card .connection-actions select { flex:1; height:28px; background:#171c18; border:1px solid #303832; color:#a8b2aa; font-size:10px; border-radius:0; }

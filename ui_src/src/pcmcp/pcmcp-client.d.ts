@@ -29,6 +29,7 @@ export class PcmcpClient {
   chooseMetrics(id: string, metrics: string[]): Promise<Connection>;
   collect(id: string): Promise<{ results: { connection: string; status: string; detail: string; samples: number }[] }>;
   removeConnection(id: string, purge?: boolean): Promise<unknown>;
+  updateMeta(id: string, meta: { label?: string; project?: string }): Promise<Connection>;
   setEnabled(id: string, enabled: boolean): Promise<Connection>;
   addRule(spec: Record<string, unknown>): Promise<unknown>;
   removeRule(id: string): Promise<unknown>;

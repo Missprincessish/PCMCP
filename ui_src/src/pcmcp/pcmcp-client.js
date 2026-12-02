@@ -91,6 +91,7 @@ export class PcmcpClient {
   chooseMetrics(id, metrics)          { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/metrics`, { metrics }); }
   collect(id)                         { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/collect`, {}); }
   removeConnection(id, purge = false) { return this._req("DELETE", `/v1/connections/${encodeURIComponent(id)}${purge ? "?purge=1" : ""}`); }
+  updateMeta(id, meta)                { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/meta`, meta); }
   setEnabled(id, enabled)             { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/enabled`, { enabled }); }
   addRule(spec)                       { return this._req("POST", "/v1/rules", spec); }
   removeRule(id)                      { return this._req("DELETE", `/v1/rules/${encodeURIComponent(id)}`); }

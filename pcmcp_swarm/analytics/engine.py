@@ -59,7 +59,7 @@ class Engine:
                "env_secrets": env_secrets or {}, "metrics": [], "enabled": True, "created_at": now_iso(),
                "last_collected": None, "last_status": None}
         known = {m["name"] for m in con.metrics(rec)}
-        chosen = metrics if metrics is not None else []
+        chosen = metrics if metrics is not None else list(getattr(con, "default_metrics", lambda: [])())
         bad = [m for m in chosen if m not in known]
         if bad:
             raise ConnectorError(f"unknown metrics for {type_id}: {', '.join(bad)}")
@@ -106,6 +106,29 @@ class Engine:
         self._save(d)
         return c
 
+    def update_meta(self, cid, label=None, project=None) -> dict:
+        """Rename a connection or move it to another project tab. Changes nothing else."""
+        d = self._load()
+        c = d["connections"].get(cid)
+        if not c:
+            raise ConnectorError(f"no connection {cid!r}")
+        if label is not None:
+            label = str(label).strip()
+            if not label or len(label) > 80:
+                raise ConnectorError("name must be 1 to 80 characters")
+            c["label"] = label
+        if project is not None:
+            project = str(project).strip()
+            if len(project) > 40 or any(ord(ch) < 32 for ch in project):
+                raise ConnectorError("project tab name must be at most 40 characters")
+            c.setdefault("params", {})
+            if project:
+                c["params"]["project"] = project
+            else:
+                c["params"].pop("project", None)
+        self._save(d)
+        return c
+
     def set_enabled(self, cid, on: bool) -> dict:
         """Pause/resume a watch: a paused connection keeps its config and stored history but is skipped by every collect."""
         d = self._load()
@@ -147,7 +170,7 @@ class Engine:
                 if con.kind == "state":
                     obs, complete = con.observe(c, ctx)
                     st = self.core.ingest(c["id"], obs, complete)
-                    n = st["observed"]
+                    n = st["observed"] + (self.store.add(ctx["samples"]) if ctx.get("samples") else 0)
                 else:
                     samples = con.collect(c, c["metrics"], ctx)
                     n = self.store.add(samples)
@@ -164,8 +187,8 @@ class Engine:
                         detail = detail.replace(sec, "***")
             if status == "error":
                 self.core.source_failed(c["id"], detail)
-            c["last_collected"], c["last_status"] = now_iso(), (status if not detail else f"{status}: {detail[:160]}")
-            results.append({"connection": c["id"], "status": status, "detail": detail[:160], "samples": n})
+            c["last_collected"], c["last_status"] = now_iso(), (status if not detail else f"{status}: {detail[:400]}")
+            results.append({"connection": c["id"], "status": status, "detail": detail[:400], "samples": n})
         self._save(d)
         self.store.prune(self.cfg.get("analytics", {}).get("retention_days", DEFAULT_RETENTION_DAYS))
         return results
