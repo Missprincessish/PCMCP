@@ -151,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let m = NSMenu()
         m.addItem(withTitle: "Open PCMCP Dashboard", action: #selector(openDash), keyEquivalent: "o")
         m.addItem(withTitle: "Open in Web Browser", action: #selector(openBrowser), keyEquivalent: "")
+        m.addItem(withTitle: "Save Picture of Dashboard to Desktop", action: #selector(savePicture), keyEquivalent: "")
         m.addItem(.separator())
         let login = NSMenuItem(title: "Start PCMCP When I Log In", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = loginInstalled() ? .on : .off; m.addItem(login)
@@ -175,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         editItem.submenu = edit
         let viewItem = NSMenuItem(); main.addItem(viewItem)
         let view = NSMenu(title: "View"); view.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r").target = self
+        view.addItem(withTitle: "Save Picture of Dashboard to Desktop", action: #selector(savePicture), keyEquivalent: "s").target = self
         viewItem.submenu = view
         NSApp.mainMenu = main
     }
@@ -185,6 +187,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     @objc func openBrowser() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(launch.port)/")!) }
     @objc func showLog() { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/PCMCP/server.log")) }
     @objc func quit() { NSApp.terminate(nil) }
+    /// A PNG of what the dashboard window shows right now, saved to the Desktop (handy for sharing or reporting a problem).
+    @objc func savePicture() {
+        web.takeSnapshot(with: nil) { img, _ in
+            guard let img = img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else { return }
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+            let u = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/PCMCP Dashboard \(f.string(from: Date())).png")
+            try? png.write(to: u)
+            let n = UNMutableNotificationContent(); n.title = "PCMCP"; n.body = "Picture saved to your Desktop"
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
+        }
+    }
 
     var agent: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/io.pcmcp.app.plist") }
     func loginInstalled() -> Bool { FileManager.default.fileExists(atPath: agent.path) }
