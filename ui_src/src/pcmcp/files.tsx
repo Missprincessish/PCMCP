@@ -98,7 +98,7 @@ function FolderCard({ c, tabs, notify }: { c: Connection; tabs: string[]; notify
     <div className="folder-stats"><div><span>FILES</span><strong>{v('files.count')}</strong></div><div><span>SIZE</span><strong>{v('files.total_bytes')}</strong></div><div><span>CHANGED 24H</span><strong>{v('files.changed_24h')}</strong></div></div>
     {pill === 'error' && <div className="why" role="alert"><b>Why it can't be read:</b> {detail || 'the last read failed without a reason'}</div>}
     {pill === 'tracking' && detail && <div className="warn">{detail}</div>}
-    <small style={{ opacity: .7 }}>Last read {ago(c.last_collected)}{L.tracked[c.id] != null ? ` · ${L.tracked[c.id]} files tracked for changes` : ''}</small>
+    <small style={{ opacity: .7 }}>Last read {ago(c.last_collected)}{L.tracked[c.id] != null ? ` · ${L.tracked[c.id]} file${L.tracked[c.id] === 1 ? '' : 's'} tracked for changes` : ''}</small>
     {L.manage && <div className="connection-actions">
       <button onClick={() => act(() => L.client.collect(c.id), `${c.label} read`)}>Read now</button>
       <button onClick={() => setRenaming(!renaming)}>Rename</button>
