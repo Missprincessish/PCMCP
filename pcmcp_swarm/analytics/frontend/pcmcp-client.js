@@ -1,4 +1,4 @@
-// PCMCP local analytics client. Plain ES module, no dependencies. Drop into any web UI.
+// PCMCP local analytics client. Plain ES module, no dependencies. Drop into any web UI (Figma Make output included).
 // The UI keeps its own design; this file only talks to the owner's local PCMCP server (default http://127.0.0.1:8765).
 // Nothing here ever sees a password or API key: keys are typed on a page served by the local server.
 
@@ -20,7 +20,8 @@ export class PcmcpClient {
 
   // Is a PCMCP server running locally at all? (never throws)
   async available() {
-    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.status === 401 || r.ok; }
+    // Any HTTP answer means a server is there (old PCMCPs answer 401 without a token). Only a network failure means "not running".
+    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.status > 0; }
     catch (_) { return false; }
   }
 
@@ -67,18 +68,34 @@ export class PcmcpClient {
   connections()                       { return this._req("GET", "/v1/connections"); }      // {connections:[{id,type,label,metrics,has_secret,last_collected,last_status,...}]}
   availableMetrics(id)                { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/metrics`); }
   summary(connection)                 { return this._req("GET", "/v1/summary" + (connection ? `?connection=${encodeURIComponent(connection)}` : "")); }
+  update() { return this._req("GET", "/v1/update"); }
+  saveReport(report) { return this._req("POST", "/v1/reports/save", { report }); }
+  applyUpdate() { return this._req("POST", "/v1/update/apply", {}); }
+  async health() { try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.ok ? await r.json() : null } catch (_) { return null } }
   history(connection, metric, limit = 100) { return this._req("GET", `/v1/history?connection=${encodeURIComponent(connection)}&metric=${encodeURIComponent(metric)}&limit=${limit}`); }
   changes({ source, limit = 50 } = {}) { return this._req("GET", `/v1/changes?limit=${limit}` + (source ? `&source=${encodeURIComponent(source)}` : "")); }
   sources()                           { return this._req("GET", "/v1/sources"); }
   rules()                             { return this._req("GET", "/v1/rules"); }
   receipts(limit = 50)                { return this._req("GET", `/v1/receipts?limit=${limit}`); }
   privacy()                           { return this._req("GET", "/v1/privacy"); }
+  reporting()                         { return this._req("GET", "/v1/reporting"); }
+  setReporting(choice)                { return this._req("POST", "/v1/reporting", { choice }); }
+  downloadsTotal()                    { return this._req("GET", "/v1/downloads/total"); }
+  notifications(limit = 20)           { return this._req("GET", `/v1/notifications?limit=${limit}`); }
+  reportingHistory(limit = 50)        { return this._req("GET", `/v1/reporting/history?limit=${limit}`); }
+  states(id)                          { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/states`); }
+  game()                              { return this._req("GET", "/v1/game"); }
+  saveGameConfig(cfg)                 { return this._req("POST", "/v1/game/config", cfg); }
 
   // Add Connection flow (needs a session approved with manage, and the server started with --allow-manage)
   addConnection({ type, label, params = {}, metrics } = {}) { return this._req("POST", "/v1/connections", { type, label, params, ...(metrics ? { metrics } : {}) }); }
   chooseMetrics(id, metrics)          { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/metrics`, { metrics }); }
   collect(id)                         { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/collect`, {}); }
   removeConnection(id, purge = false) { return this._req("DELETE", `/v1/connections/${encodeURIComponent(id)}${purge ? "?purge=1" : ""}`); }
+  updateMeta(id, meta)                { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/meta`, meta); }
+  setEnabled(id, enabled)             { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/enabled`, { enabled }); }
+  addRule(spec)                       { return this._req("POST", "/v1/rules", spec); }
+  removeRule(id)                      { return this._req("DELETE", `/v1/rules/${encodeURIComponent(id)}`); }
 
   // For key-based connectors (GitHub traffic token, YouTube API key): opens a local page where the owner types the key.
   // Call from a click handler. Resolves with the URL it opened.
@@ -92,6 +109,7 @@ export class PcmcpClient {
 
 // Map a connection's status text into the status tags the specs use. Never invents values.
 export function statusTag(conn) {
+  if (conn && conn.enabled === false) return "paused";
   const s = conn && conn.last_status;
   if (!s) return "pending";
   if (s.startsWith("ok")) return "ok";

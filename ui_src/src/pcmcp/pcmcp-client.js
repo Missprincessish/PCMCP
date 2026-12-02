@@ -20,7 +20,8 @@ export class PcmcpClient {
 
   // Is a PCMCP server running locally at all? (never throws)
   async available() {
-    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.status === 401 || r.ok; }
+    // Any HTTP answer means a server is there (old PCMCPs answer 401 without a token). Only a network failure means "not running".
+    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.ok || r.status === 401; }
     catch (_) { return false; }
   }
 
@@ -68,6 +69,9 @@ export class PcmcpClient {
   availableMetrics(id)                { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/metrics`); }
   summary(connection)                 { return this._req("GET", "/v1/summary" + (connection ? `?connection=${encodeURIComponent(connection)}` : "")); }
   update() { return this._req("GET", "/v1/update"); }
+  saveReport(report) { return this._req("POST", "/v1/reports/save", { report }); }
+  applyUpdate() { return this._req("POST", "/v1/update/apply", {}); }
+  async health() { try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.ok ? await r.json() : null } catch (_) { return null } }
   history(connection, metric, limit = 100) { return this._req("GET", `/v1/history?connection=${encodeURIComponent(connection)}&metric=${encodeURIComponent(metric)}&limit=${limit}`); }
   changes({ source, limit = 50 } = {}) { return this._req("GET", `/v1/changes?limit=${limit}` + (source ? `&source=${encodeURIComponent(source)}` : "")); }
   sources()                           { return this._req("GET", "/v1/sources"); }
@@ -88,6 +92,7 @@ export class PcmcpClient {
   chooseMetrics(id, metrics)          { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/metrics`, { metrics }); }
   collect(id)                         { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/collect`, {}); }
   removeConnection(id, purge = false) { return this._req("DELETE", `/v1/connections/${encodeURIComponent(id)}${purge ? "?purge=1" : ""}`); }
+  updateMeta(id, meta)                { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/meta`, meta); }
   setEnabled(id, enabled)             { return this._req("POST", `/v1/connections/${encodeURIComponent(id)}/enabled`, { enabled }); }
   addRule(spec)                       { return this._req("POST", "/v1/rules", spec); }
   removeRule(id)                      { return this._req("DELETE", `/v1/rules/${encodeURIComponent(id)}`); }

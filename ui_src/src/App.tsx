@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { LIVE_MAP, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
+import { LIVE_MAP, MULTI_MAP, ALL_TERRITORIES, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
+import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
+import { ReportBuilder, AllNumbers } from './pcmcp/report'
+import { SourcesPage } from './pcmcp/sources'
+import { usePref, P, blip, quip, greeting, askNotifyPermission } from './pcmcp/prefs'
+import { buildReport } from './pcmcp/report'
 import { RealQuestBoard, RealQuestJournal, RealBossBattles, RealGameFeed, RealGameConnections, RealCompanions, RealAchievements, RealTrophyVault, RealTerritoryDetail, RealCharacter, RealGameSetup } from './pcmcp/game-real'
 
 type Mode = 'professional' | 'sidequest'
@@ -48,6 +53,8 @@ function usePersistentState<T>(key: string, initial: T) {
 }
 
 function downloadDemoFile(name: string, data: unknown) {
+  const w = (window as any).webkit?.messageHandlers?.pcmcp
+  if (w) { w.postMessage({ cmd: 'save', name, data: typeof data === 'string' ? data : JSON.stringify(data, null, 2) }); return }   // PCMCP app: native Save dialog
   const blob = new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
@@ -128,7 +135,9 @@ function App() {
   const [profileOpen, setProfileOpen] = useState(false)
   const [toast, setToast] = useState('')
 
+  const [anim] = usePref(P.anim, true)
   const notify = (message: string) => {
+    blip(/fail|could not|can't|error|refused/i.test(message) ? 'warn' : 'ok')
     setToast(message)
     window.setTimeout(() => setToast(''), 2600)
   }
@@ -153,7 +162,7 @@ function App() {
   }
 
   return (
-    <div className={`app ${mode}`}>
+    <div className={`app ${mode} ${anim ? '' : 'no-anim'}`}>
       {mode === 'professional' ? (
         <Professional
           view={proView} setView={setProView} setMode={setMode} range={range} setRange={setRange}
@@ -199,7 +208,7 @@ function StartHere({ go }: { go: (v: ProView) => void }) {
   const row = (n: number, title: string, text: string) => <li className={step > n ? 'done' : step === n ? 'now' : ''}><b>{step > n ? '✓' : n + 1}</b><span><strong>{title}</strong><small>{text}</small></span></li>
   return <section className="start-here" data-start-here><span>START HERE</span><h3>See your own real numbers</h3>
     <ol>
-      {row(0, step > 0 ? 'PCMCP is running on this computer' : 'Start PCMCP on this computer', step > 0 ? 'Good, this page can see it.' : 'It is not running yet. Start it in Terminal, then press Check again below.')}
+      {row(0, step > 0 ? 'PCMCP is running on this computer' : 'Start PCMCP on this computer', step > 0 ? 'Good, this page can see it.' : 'It is not running yet. Open the PCMCP app (or use the command shown above), then press Check again.')}
       {row(1, 'Allow this page in', 'Press Pair with PCMCP below. A small window from your own computer asks you to approve it. Tick the box that lets it add connections.')}
       {row(2, 'Add a connection, then read it', 'Open Add Connection, pick a source, choose its metrics, then press "Save choices and read now". A connection only shows LIVE after it has been read once.')}
       {row(3, 'Done', 'LIVE connections show their real values here. Nothing on this page is made up.')}
@@ -212,21 +221,52 @@ function StartHere({ go }: { go: (v: ProView) => void }) {
 
 
 
+// Weekly report (Settings): every 7 days while PCMCP is open, save a report of real readings to Documents/PCMCP Reports.
+function WeeklyReport({ notify }: { notify: (s: string) => void }) {
+  const L = useLive()
+  const [on] = usePref(P.weekly, true)
+  const [last, setLast] = usePref<string>(P.weeklyLast, '')
+  useEffect(() => {
+    if (!on || L.status !== 'paired' || !L.manage || !L.connections.length) return
+    if (last && Date.now() - Date.parse(last) < 7 * 86400000) return
+    const t = window.setTimeout(async () => {
+      try { const r = await L.client.saveReport((buildReport(L, '7 days', ['health', 'files', 'growth', 'installs', 'ads', 'business', 'agents']))); setLast(new Date().toISOString()); notify(`Weekly report saved: ${r.saved}`) }
+      catch (e: any) { notify('Weekly report could not be saved: ' + (e?.message || 'unknown reason')) }
+    }, 5000)
+    return () => window.clearTimeout(t)
+  }, [on, L.status, L.manage, L.connections.length, last])  // eslint-disable-line
+  return null
+}
+
 function UpdateNotice() {
   const L = useLive()
   const [enabled] = usePersistentState<boolean>('pcmcp-update-check', true)
   const [dismissed, setDismissed] = usePersistentState<string>('pcmcp-update-dismissed', '')
   const [info, setInfo] = useState<{ current: string; latest: string | null; newer: boolean; notes_url?: string | null } | null>(null)
+  const [phase, setPhase] = useState<'idle' | 'working' | 'restarting' | 'failed'>('idle')
+  const [why, setWhy] = useState('')
   useEffect(() => {
     if (!enabled || L.status !== 'paired') return
     let on = true
     L.client.update().then(r => { if (on) setInfo(r) }).catch(() => { /* no answer means no notice, never a made-up one */ })
     return () => { on = false }
   }, [enabled, L.status])  // eslint-disable-line
-  if (!enabled || !info?.newer || !info.latest || dismissed === info.latest) return null
-  return <div className="update-notice" role="status" data-update-notice><span><b>PCMCP {info.latest} is out.</b> You have {info.current}.</span>
+  if (!enabled || !info?.newer || !info.latest || (dismissed === info.latest && phase === 'idle')) return null
+  const go = async () => {
+    setPhase('working'); setWhy('')
+    try {
+      const r = await L.client.applyUpdate()
+      if (!r.installed) { setPhase('failed'); setWhy(r.error || 'The update did not install.'); return }
+      setPhase('restarting')
+      // PCMCP restarts itself with the new version. Wait until it answers with the new version, then reload.
+      for (let i = 0; i < 60; i++) { await new Promise(res => setTimeout(res, 1000)); const h = await L.client.health(); if (h?.pcmcp === r.to) { window.location.reload(); return } }
+      setPhase('failed'); setWhy('The new version installed but PCMCP did not come back. Quit and reopen the PCMCP app.')
+    } catch (e: any) { setPhase('failed'); setWhy(e?.message || 'The update did not install.') }
+  }
+  return <div className="update-notice" role="status" data-update-notice><span><b>PCMCP {info.latest} is out.</b> You have {info.current}.{phase === 'working' ? ' Installing…' : phase === 'restarting' ? ' Installed. Restarting PCMCP…' : ''}{phase === 'failed' ? <><br /><b>Update failed:</b> {why}</> : null}</span>
+    {L.manage && phase !== 'working' && phase !== 'restarting' && <button className="primary-button" data-update-now onClick={go}>{phase === 'failed' ? 'Try again' : 'Update now'}</button>}
     <a href={info.notes_url || '#'} target="_blank" rel="noopener noreferrer">See what's new</a>
-    <button aria-label="Dismiss update notice" onClick={() => setDismissed(info.latest!)}>Dismiss</button></div>
+    {phase === 'idle' && <button aria-label="Dismiss update notice" onClick={() => setDismissed(info.latest!)}>Dismiss</button>}</div>
 }
 
 const sampleOf = (L: ReturnType<typeof useLive>, territory: string, metric: string) => { const c = L.connectionFor(territory); return c ? L.latest.find(r => r.connection === c.id && r.metric === metric) : undefined }
@@ -240,6 +280,7 @@ function Professional(p: ProfessionalProps) {
   const live = useLive()
   const [activeNav, setActiveNav] = useState('Overview')
   useEffect(() => { const h = (e: any) => { p.setView(e.detail); p.setSelectedTerritory(null); setActiveNav('Overview') }; window.addEventListener('pcmcp-go', h); return () => window.removeEventListener('pcmcp-go', h) })  // eslint-disable-line
+  useEffect(() => { const h = (e: any) => { const t = territories.find(x => x.id === e.detail); if (t) selectNav(t.proName) }; window.addEventListener('pcmcp-territory', h); return () => window.removeEventListener('pcmcp-territory', h) })  // eslint-disable-line
   const [expandedWidget, setExpandedWidget] = useState<string | null>(null)
   const [hiddenWidgets, setHiddenWidgets] = useState<string[]>([])
   const [searchQuery, setSearchQuery] = useState('')
@@ -295,14 +336,15 @@ function Professional(p: ProfessionalProps) {
           <button onClick={() => p.setView('privacy')} className={p.view === 'privacy' ? 'active' : ''}><Icon name="shield" /><span>Privacy & Permissions</span></button>
           <button onClick={() => p.setView('settings')} className={p.view === 'settings' ? 'active' : ''}><Icon name="gear" /><span>Settings</span></button>
         </nav>
-        <div className="sidebar-usage"><span>LIVE SOURCES</span><strong>{live.liveCount} <em>/ {Object.keys(LIVE_MAP).length}</em></strong><div><i style={{ width: `${(live.liveCount/Object.keys(LIVE_MAP).length)*100}%` }} /></div><small>{territories.length-Object.keys(LIVE_MAP).length} pages have no connector yet</small></div>
+        <div className="sidebar-usage"><span>LIVE SOURCES</span><strong>{live.liveCount} <em>/ {ALL_TERRITORIES().length}</em></strong><div><i style={{ width: `${(live.liveCount/ALL_TERRITORIES().length)*100}%` }} /></div><small>pages with a source reading right now</small></div>
       </aside>
 
       <main className="pro-main">
         <UpdateNotice />
+        <WeeklyReport notify={p.notify} />
         {p.view === 'overview' && (
           p.selectedTerritory
-            ? <ProTerritoryDetail id={p.selectedTerritory} range={p.range} onBack={() => { p.setSelectedTerritory(null); setActiveNav('Overview') }} notify={p.notify} openModal={p.openModal} />
+            ? p.selectedTerritory === 'files' ? <FilesPage notify={p.notify} openModal={p.openModal} /> : MULTI_MAP[p.selectedTerritory] ? <SourcesPage key={p.selectedTerritory} territory={p.selectedTerritory} notify={p.notify} openModal={p.openModal} /> : <ProTerritoryDetail id={p.selectedTerritory} range={p.range} onBack={() => { p.setSelectedTerritory(null); setActiveNav('Overview') }} notify={p.notify} openModal={p.openModal} />
             : <Overview range={p.range} expandedWidget={expandedWidget} setExpandedWidget={setExpandedWidget} hiddenWidgets={hiddenWidgets} setHiddenWidgets={setHiddenWidgets} openModal={p.openModal} notify={p.notify} />
         )}
         {p.view === 'dashboards' && <CustomDashboards notify={p.notify}/>}
@@ -331,29 +373,31 @@ function Professional(p: ProfessionalProps) {
 function Overview({ range, expandedWidget, setExpandedWidget, hiddenWidgets, setHiddenWidgets, openModal, notify }: { range: string; expandedWidget: string | null; setExpandedWidget: (s: string | null) => void; hiddenWidgets: string[]; setHiddenWidgets: (s: string[]) => void; openModal:(m:ModalState)=>void; notify:(s:string)=>void }) {
   const live = useLive()
   const [customizing,setCustomizing]=useState(false)
+  const [humor] = usePref(P.humor, true)
   const [layout,setLayout]=usePersistentState<'standard'|'dense'>('pcmcp-dashboard-layout','standard')
   const [widgetOrder,setWidgetOrder]=usePersistentState('pcmcp-widget-order',['performance','resources','growth','goals'])
   const diskUsed = sampleOf(live, 'system', 'disk.used_percent')
   const notes = live.status === 'paired' ? live.notifications.length : 0
   const summaries: [string, string, string, string, string][] = [
     ['Overall health', '—', 'no score defined', 'EMPTY', '#94f66e'],
-    ['Active connections', String(live.liveCount), `of ${Object.keys(LIVE_MAP).length} with a connector`, live.liveCount ? 'LIVE' : 'EMPTY', '#55d9ff'],
+    ['Active connections', String(live.liveCount), `of ${ALL_TERRITORIES().length} pages reading`, live.liveCount ? 'LIVE' : 'EMPTY', '#55d9ff'],
     ['Needs attention', String(notes), 'alerts', notes ? 'LIVE' : 'NONE', '#f3b95f'],
     ['Resources used', diskUsed ? String(Math.round(diskUsed.value)) : '—', diskUsed ? '% disk used' : 'connect System Health', diskUsed ? 'LIVE' : 'EMPTY', '#c487ff'],
     ['Time saved', '—', 'not measured', 'EMPTY', '#94f66e'],
     ['Goals achieved', '—', 'no goals set', 'EMPTY', '#ffe46b'],
   ]
   const visible = (id: string) => !hiddenWidgets.includes(id)
-  const report = () => openModal({ live: true, eyebrow: 'REPORT BUILDER · YOUR REAL DATA', title: 'Generate ecosystem report', content: <ReportBuilder range={range} notify={notify} /> })
+  const report = () => openModal({ live: true, wide: true, eyebrow: 'REPORT · YOUR REAL DATA', title: 'Your PCMCP report', content: <ReportBuilder range={range} notify={notify} /> })
   return (
     <div className="dashboard-page">
-      <div className="page-heading"><div><span>MISSION CONTROL / OVERVIEW · REAL DATA ONLY</span><h1>Good morning.</h1><p>Only real readings from your own PCMCP are shown. Anything empty says what to connect.</p></div><div className="heading-actions"><button className={`secondary-button ${customizing?'active-control':''}`} onClick={()=>setCustomizing(!customizing)}><Icon name="grid" size={15} /> {customizing?'Done customizing':'Customize'}</button><button className="primary-button" onClick={report}>Generate report</button></div></div>
+      <div className="page-heading"><div><span>MISSION CONTROL / OVERVIEW · REAL DATA ONLY</span><h1>{greeting()}</h1><p>{humor ? quip({ live: live.liveCount, alerts: notes, folders: live.connections.filter(c => c.type === 'files').length }) + ' ' : ''}Only real readings from your own PCMCP are shown. Anything empty says what to connect.</p></div><div className="heading-actions"><button className={`secondary-button ${customizing?'active-control':''}`} onClick={()=>setCustomizing(!customizing)}><Icon name="grid" size={15} /> {customizing?'Done customizing':'Customize'}</button><button className="primary-button" onClick={report}>Generate report</button></div></div>
       <LiveStatusBar openModal={openModal} notify={notify} />
       {live.liveCount === 0 && <StartHere go={(v) => window.dispatchEvent(new CustomEvent('pcmcp-go', { detail: v }))} />}
       <div className="summary-grid">
         {summaries.map(([label, value, unit, trend, color]) => <article className="summary-card" key={label}><div className="summary-top"><span>{label}</span><b style={{ color }}>{trend}</b></div><div className="summary-value"><strong>{value}</strong><small>{unit}</small></div></article>)}
       </div>
       <LiveOverviewStrip />
+      <AllNumbers range={range} />
       <div className="workspace-heading"><div><span>ANALYTICS WORKSPACE</span><small>{range}{customizing?' · Select move or remove on each widget':''}</small></div><div><button className={layout==='dense'?'active-control':''} title="Grid layout" onClick={()=>setLayout(layout==='standard'?'dense':'standard')}><Icon name="grid" size={15} /></button><button onClick={()=>openModal({eyebrow:'WIDGET LIBRARY',title:'Add dashboard widget',content:<WidgetLibrary hidden={hiddenWidgets} add={(id)=>{setHiddenWidgets(hiddenWidgets.filter(x=>x!==id));notify('Widget added to the workspace')}}/>})}>+ Add widget</button></div></div>
       <div className={`analytics-grid ${expandedWidget ? 'has-expanded' : ''} ${layout==='dense'?'dense-grid':''} ${customizing?'customizing':''}`}>
         {widgetOrder.map(id=>visible(id)&&<ChartWidget key={id} id={id} title={id==='performance'?'Ecosystem performance':id==='resources'?'Resource consumption':id==='growth'?'Growth & engagement':'Goal progress'} meta={id==='performance'?'Stored history from your first live source':id==='resources'?'This computer, from System Health':id==='growth'?'YouTube and GitHub, latest reads':'No goals set'} expanded={expandedWidget===id} customizing={customizing} onMove={()=>{const index=widgetOrder.indexOf(id);const next=[...widgetOrder];next.splice(index,1);next.splice((index+1)%next.length,0,id);setWidgetOrder(next)}} onExpand={()=>setExpandedWidget(expandedWidget===id?null:id)} onRemove={()=>setHiddenWidgets([...hiddenWidgets,id])}>{id==='performance'?<PerformanceChart range={range}/>:id==='resources'?<ResourceChart/>:id==='growth'?<GrowthChart/>:<GoalBars/>}</ChartWidget>)}
@@ -410,16 +454,17 @@ function ProTerritoryDetail({ id, range, onBack, notify, openModal }: { id: Terr
   const live = useLive(), lm = live.metricsFor(id), isLive = !!live.connectionFor(id), connectable = !!LIVE_MAP[id]
   const [expanded,setExpanded]=useState<string|null>(null),[hidden,setHidden]=useState<string[]>([]),[reversed,setReversed]=useState(false)
   const widgets=[<ChartWidget key="detail" id="detail" title={`${t.proName} performance`} meta={`Stored history · ${range}`} expanded={expanded==='detail'} onMove={()=>setReversed(!reversed)} onExpand={()=>setExpanded(expanded==='detail'?null:'detail')} onRemove={()=>setHidden([...hidden,'detail'])}>{isLive?<LiveHistory territory={id} range={range}/>:<EmptyState text={connectable?`Connect ${t.proName} to fill this chart.`:(NO_CONNECTOR_NOTE[id]||'No real connector exists yet.')} cta={connectable}/>}</ChartWidget>,<ChartWidget key="signals" id="signals" title="Detected signals" meta="From your watch rules" expanded={expanded==='signals'} onMove={()=>setReversed(!reversed)} onExpand={()=>setExpanded(expanded==='signals'?null:'signals')} onRemove={()=>setHidden([...hidden,'signals'])}><EmptyState title="No signals yet" text="A signal appears here when a watch rule fires on this source." cta={false}/></ChartWidget>]
-  return <div className="dashboard-page territory-analytics" style={{'--accent':t.accent} as React.CSSProperties}><button className="back-link" onClick={onBack}>← All analytics</button><div className="page-heading"><div><span>{isLive?'LIVE':connectable?'NOT CONNECTED':'NO CONNECTOR YET'} / {t.proName.toUpperCase()}</span><h1>{t.proName}</h1><p>{isLive?'Tiles marked LIVE are real readings from your own PCMCP (LAST KNOWN means the latest read failed).':connectable?`Connect ${t.proName} below to see real readings here.`:(NO_CONNECTOR_NOTE[id]||'No real connector exists yet.')+' This page stays empty until one exists.'}</p></div><div className="heading-actions"><button className="secondary-button" onClick={() => {downloadDemoFile(`${t.id}-evidence.json`,{source:t.proName,range,exported:new Date().toISOString(),live:isLive,metrics:lm||[]});notify('Evidence exported (real readings only)')}}><Icon name="eye" size={15}/> Export evidence</button><button className="primary-button" onClick={() => openModal({live:true,eyebrow:'SAFE ACTION REVIEW · YOUR PCMCP',title:`${t.proName} recommendations`,content:<EvidenceDetail source={t.proName} metric="Suggested actions" value="None" recommendation="PCMCP does not suggest actions from your data yet. Nothing is invented here, and it never changes the source service."/>})}>Review actions</button></div></div><div className="detail-metrics">{(lm||[]).map(m=>[m.label,m.value,m.stale?(m.value==='Not connected'?'NOT CONNECTED':'LAST KNOWN'):'LIVE'] as [string,string,string]).map(([label,value,tag])=><div key={label}><span>{label}</span><strong>{value}</strong><em>{tag}</em></div>)}{isLive&&!lm?.length&&<div><span>Live metrics</span><strong>None yet</strong><em>READ NOW</em></div>}{!isLive&&<div><span>Live metrics</span><strong>—</strong><em>{connectable?'CONNECT':'NO CONNECTOR'}</em></div>}<div><span>Data window</span><strong>{range}</strong><em>YOUR PICK</em></div></div>{connectable&&<div className="connection-grid"><article className="connection-card connected"><header><span>{t.proName.toUpperCase()}</span></header><LiveCardBlock territory={id} name={t.proName} openModal={openModal} notify={notify} /></article></div>}<div className={`analytics-grid ${expanded?'has-expanded':''}`}>{(reversed?[...widgets].reverse():widgets).filter(w=>!hidden.includes(String(w.key)))}</div>{hidden.length>0&&<button className="restore-widget" onClick={()=>setHidden([])}>Restore hidden analytics</button>}<ActivityFeed openModal={openModal}/></div>
+  return <div className="dashboard-page territory-analytics" style={{'--accent':t.accent} as React.CSSProperties}><button className="back-link" onClick={onBack}>← All analytics</button><div className="page-heading"><div><span style={{display:'flex',gap:8,alignItems:'center'}}><StatusPill kind={isLive?pillFor(live.connectionFor(id)):connectable?'notconnected':'noconnector'} /> {t.proName.toUpperCase()}</span><h1>{t.proName}</h1><p>{isLive?'Tiles marked LIVE are real readings from your own PCMCP (LAST KNOWN means the latest read failed).':connectable?`Connect ${t.proName} below to see real readings here.`:(NO_CONNECTOR_NOTE[id]||'No real connector exists yet.')+' This page stays empty until one exists.'}</p></div><div className="heading-actions"><button className="secondary-button" onClick={() => {downloadDemoFile(`${t.id}-evidence.json`,{source:t.proName,range,exported:new Date().toISOString(),live:isLive,metrics:lm||[]});notify('Evidence exported (real readings only)')}}><Icon name="eye" size={15}/> Export evidence</button><button className="primary-button" onClick={() => openModal({live:true,eyebrow:'SAFE ACTION REVIEW · YOUR PCMCP',title:`${t.proName} recommendations`,content:<EvidenceDetail source={t.proName} metric="Suggested actions" value="None" recommendation="PCMCP does not suggest actions from your data yet. Nothing is invented here, and it never changes the source service."/>})}>Review actions</button></div></div><div className="detail-metrics">{(lm||[]).map(m=>[m.label,m.value,m.stale?(m.value==='Not connected'?'NOT CONNECTED':'LAST KNOWN'):'LIVE'] as [string,string,string]).map(([label,value,tag])=><div key={label}><span>{label}</span><strong>{value}</strong><em>{tag}</em></div>)}{isLive&&!lm?.length&&<div><span>Live metrics</span><strong>None yet</strong><em>READ NOW</em></div>}{!isLive&&<div><span>Live metrics</span><strong>—</strong><em>{connectable?'CONNECT':'NO CONNECTOR'}</em></div>}<div><span>Data window</span><strong>{range}</strong><em>YOUR PICK</em></div></div>{connectable&&<div className="connection-grid"><article className="connection-card connected"><header><span>{t.proName.toUpperCase()}</span></header><LiveCardBlock territory={id} name={t.proName} openModal={openModal} notify={notify} /></article></div>}<div className={`analytics-grid ${expanded?'has-expanded':''}`}>{(reversed?[...widgets].reverse():widgets).filter(w=>!hidden.includes(String(w.key)))}</div>{hidden.length>0&&<button className="restore-widget" onClick={()=>setHidden([])}>Restore hidden analytics</button>}<ActivityFeed openModal={openModal}/></div>
 }
 
 function ConnectionManager({ notify, openModal }: { notify: (s: string) => void; openModal:(m:ModalState)=>void }) {
   const live = useLive()
   const [customOpen, setCustomOpen] = useState(false)
   const [endpoint,setEndpoint]=useState('')
-  const [permission,setPermission]=useState('Read-only metrics')
-  const testCustom=()=>notify('Custom MCP servers cannot be connected from this page yet. Nothing was sent.')
-  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / CONNECTIONS · REAL DATA ONLY</span><h1>Add Connection</h1><p>Connect a real source, choose what to track, then read it. A new connection shows LIVE only after "Save choices and read now" (or Read now) has worked once.</p></div><button className="primary-button" onClick={() => setCustomOpen(!customOpen)}>+ Custom MCP server</button></div><LiveStatusBar openModal={openModal} notify={notify} />{live.status === 'paired' && !live.manage && <p className="real-note">This page can only look right now. Press "Allow adding connections" above to add one.</p>}<WatchRules notify={notify} />{customOpen && <div className="custom-connection"><div><span>CUSTOM MCP ENDPOINT</span><input value={endpoint} onChange={e=>setEndpoint(e.target.value)} placeholder="https://your-server.example/mcp" /></div><select aria-label="MCP permission level" value={permission} onChange={e=>setPermission(e.target.value)}><option>Read-only metrics</option><option>Metrics and actions</option></select><button className="primary-button" onClick={testCustom}>Test connection</button></div>}<div className="connection-grid">{territories.map(t=>{const conn=live.connectionFor(t.id);const connectable=!!LIVE_MAP[t.id];return <article className={`connection-card ${conn?'connected':'disconnected'}`} key={t.id}><header><div className="service-glyph" style={{'--accent':t.accent} as React.CSSProperties}><Icon name={t.id==='files'?'folder':t.id==='developer'?'code':t.id==='ai'?'bot':t.id==='youtube'?'play':t.id==='ads'?'target':t.id==='github'?'github':t.id==='system'?'pulse':'chart'} /></div><span>{conn?'CONNECTED':connectable?'NOT CONNECTED':'NO CONNECTOR YET'}</span></header><h3>{t.proName}</h3><p>{conn?'Real readings from your own PCMCP.':connectable?LIVE_MAP[t.id].blurb:'No real data source exists for this page yet.'}</p><LiveCardBlock territory={t.id} name={t.proName} openModal={openModal} notify={notify} /></article>})}</div></div>
+  const shq=(x:string)=>"'"+x.replace(/'/g,"'\\''")+"'"
+  const mcpCmd=`${(document.querySelector('meta[name="pcmcp-start"]') as HTMLMetaElement|null)?.content?.split(' -m ')[0]||'python3'} -m pcmcp_swarm analytics add mcp ${shq(endpoint.trim()||'My MCP server')} --params '{"argv":["npx","-y","<server package>"],"tool":"<read-only tool name>","mappings":[{"metric":"<metric name>","path":"<path in the JSON result>"}]}'`
+  const testCustom=async()=>{try{await navigator.clipboard.writeText(mcpCmd);notify('Command copied. MCP servers start a program on this computer, so they are added from Terminal, never from a web page.')}catch{notify('Select the command and copy it.')}}
+  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / CONNECTIONS · REAL DATA ONLY</span><h1>Add Connection</h1><p>Connect a real source, choose what to track, then read it. A new connection shows LIVE only after "Save choices and read now" (or Read now) has worked once.</p></div><button className="primary-button" onClick={() => setCustomOpen(!customOpen)}>+ Custom MCP server</button></div><LiveStatusBar openModal={openModal} notify={notify} />{live.status === 'paired' && !live.manage && <p className="real-note">This page can only look right now. Press "Allow adding connections" above to add one.</p>}<WatchRules notify={notify} />{customOpen && <div className="custom-connection" style={{display:'grid',gap:8}}><div><span>CUSTOM MCP SERVER · READ-ONLY</span><p className="real-note">An MCP server is a program PCMCP starts on this computer, so for safety it is added from Terminal, never from a web page. Name it here, copy the command, fill in the server's package and one read-only tool, and run it. It then appears on this page. Known servers: {`${(live as any).presets||'filesystem, github, youtube'}`}.</p><input value={endpoint} onChange={e=>setEndpoint(e.target.value)} placeholder="Name, e.g. My analytics MCP" /></div><code style={{fontSize:11,wordBreak:'break-all',userSelect:'all',padding:'6px 8px',background:'#0b100c'}}>{mcpCmd}</code><button className="primary-button" onClick={testCustom}>Copy command</button></div>}<div className="connection-grid">{territories.map(t=>{const conn=live.connectionFor(t.id);const connectable=!!LIVE_MAP[t.id];const kind=MULTI_MAP[t.id]?(live.liveFor(t.id)?'tracking':conn?pillFor(conn):'notconnected'):t.id==='files'?(live.connections.some(c=>c.type==='files'&&pillFor(c)==='tracking')?'tracking':live.connections.some(c=>c.type==='files')?pillFor(live.connections.find(c=>c.type==='files')):'notconnected'):conn?pillFor(conn):connectable?'notconnected':'noconnector';return <article className={`connection-card ${conn?'connected':'disconnected'} state-${kind}`} data-card-state={kind} key={t.id}><header><div className="service-glyph" style={{'--accent':t.accent} as React.CSSProperties}><Icon name={t.id==='files'?'folder':t.id==='developer'?'code':t.id==='ai'?'bot':t.id==='youtube'?'play':t.id==='ads'?'target':t.id==='github'?'github':t.id==='system'?'pulse':'chart'} /></div><StatusPill kind={kind as any} /></header><h3>{t.proName}</h3><p>{conn?'Real readings from your own PCMCP.':connectable?LIVE_MAP[t.id].blurb:MULTI_MAP[t.id]?'Connect your own accounts or a CSV export on this page.':'No real data source exists for this page yet.'}</p><LiveCardBlock territory={t.id} name={t.proName} openModal={openModal} notify={notify} /></article>})}</div></div>
 }
 
 type SavedDashboard = { id:string; name:string; description:string; widgets:string[]; updated:string }
@@ -450,11 +495,9 @@ function CustomDashboards({notify}:{notify:(s:string)=>void}) {
 
 function PrivacyDashboard({ notify, openModal , showDemo}: { notify: (s: string) => void; openModal:(m:ModalState)=>void ; showDemo?: boolean}) {
   const L = useLive()
-  const [telemetry, setTelemetry] = useState(false)
-  const [local, setLocal] = useState(true)
-  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / PRIVACY</span><h1>Privacy & permissions</h1><p>Your data boundaries are visible, explicit, and always under your control.</p></div><button className="secondary-button" onClick={()=>{if(L.status!=='paired'||!L.privacy){notify('Allow this page into PCMCP first. The report only contains real readings.');return}downloadDemoFile('pcmcp-privacy-report.json',{generated:new Date().toISOString(),source:'your own PCMCP, read now',privacy:L.privacy});notify('Privacy report downloaded')}}>Download privacy report</button></div><div className="privacy-hero"><Icon name="shield" size={28}/><div><strong>Your analytics stay yours</strong><p>PCMCP has no destructive permissions. Nothing is deleted, purchased, published, or modified without a separate confirmation.</p></div><span>PROTECTED</span></div><LivePrivacy /><div className="privacy-grid"><PrivacyCard title="Locally collected data" detail="Readings PCMCP stored on this computer" amount={L.status==='paired'&&L.privacy?`${L.privacy.local_data?.stored_samples ?? 0} values`:'not paired'} enabled={L.status==='paired'}/><PrivacyCard title="External service data" detail="Connections that read from the internet (GitHub, PyPI, YouTube)" amount={L.status==='paired'?`${L.connections.filter(c=>['github','pypi','youtube'].includes(c.type)).length} sources`:'not paired'} enabled={L.status==='paired'&&L.connections.some(c=>['github','pypi','youtube'].includes(c.type))}/>{L.status==='paired'&&L.privacy?.reporting
+  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / PRIVACY</span><h1>Privacy & permissions</h1><p>Your data boundaries are visible, explicit, and always under your control.</p></div><button className="secondary-button" onClick={()=>{if(L.status!=='paired'||!L.privacy){notify('Allow this page into PCMCP first. The report only contains real readings.');return}downloadDemoFile('pcmcp-privacy-report.json',{generated:new Date().toISOString(),source:'your own PCMCP, read now',privacy:L.privacy});notify('Privacy report downloaded')}}>Download privacy report</button></div><div className="privacy-hero"><Icon name="shield" size={28}/><div><strong>Your analytics stay yours</strong><p>PCMCP has no destructive permissions. Nothing is deleted, purchased, published, or modified without a separate confirmation.</p></div><span>PROTECTED</span></div><LivePrivacy /><div className="privacy-grid"><PrivacyCard title="Locally collected data" detail="Readings PCMCP stored on this computer" amount={L.status==='paired'&&L.privacy?`${L.privacy.local_data?.stored_samples ?? 0} values`:'not paired'} enabled={L.status==='paired'}/><PrivacyCard title="External service data" detail="Connections that read from an online service with your own key or public data (everything except this computer, folders, CSV files and deja)" amount={L.status==='paired'?`${L.connections.filter(c=>!['local','files','csv','deja'].includes(c.type)).length} sources`:'not paired'} enabled={L.status==='paired'&&L.connections.some(c=>!['local','files','csv','deja'].includes(c.type))}/>{L.status==='paired'&&L.privacy?.reporting
   ?<PrivacyCard title="PCMCP usage reporting" detail={L.privacy.reporting.env_off?'Forced off on this computer':L.privacy.reporting.destination_configured?'One small report per day of use (fields listed below). Pseudonymous, not anonymous.':'No reporting destination in this build, so nothing is sent. Fields listed below.'} amount={L.privacy.reporting.active?((L.privacy.reporting.choice==null?'On by default':'On')+(L.privacy.reporting.destination_configured?'':' · nothing sent yet')):L.privacy.reporting.choice==='off'?'Off':'On by default'} enabled={!!L.privacy.reporting.active} setEnabled={L.manage&&!L.privacy.reporting.env_off?(v)=>{L.setReporting(v?'on':'off').then(()=>notify(v?'Usage reporting on':'Usage reporting off')).catch((e:any)=>notify('Could not change it: '+(e?.message||'refused')))}:undefined}/>
-  :<PrivacyCard title="Optional PCMCP telemetry" detail="Anonymous product diagnostics and crash reports" amount="Disabled" enabled={telemetry} setEnabled={setTelemetry}/>}<PrivacyCard title="Shared with developers" detail={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'One small usage report per day (fields listed below). Never your analytics content or account IDs':'No analytics content or account identifiers'} amount={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'Usage report only':'Nothing'} enabled={!!(L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured)}/></div><section className="permission-table"><header><div><span>ACTIVE PERMISSIONS</span><h3>Source-level access</h3></div><small>From your own PCMCP</small></header>{L.status==='paired'&&L.connections.length>0?L.connections.map(c=><div key={c.id}><span className="service-glyph">{String(c.label||c.type).charAt(0).toUpperCase()}</span><b>{c.label||c.type}</b><em>Read-only connector</em><small>{c.enabled?'Reading':'Paused'}</small><button onClick={()=>openModal({live:true,eyebrow:'PERMISSION REVIEW · YOUR PCMCP',title:`${c.label||c.type} access`,content:<EvidenceDetail source={`${c.label||c.type} (${c.type})`} metric="Metrics selected" value={String(c.metrics.length)} recommendation={`This connection only reads. Last read: ${ago(c.last_collected)}. Disconnect it any time from Add Connection.`}/>})}>Review</button></div>):<div><b>No connections yet</b><small>Add a connection to see its access here.</small></div>}</section></div>
+  :<PrivacyCard title="PCMCP usage reporting" detail="Connect this page to PCMCP to see whether usage reporting is on and to switch it." amount="not connected" enabled={false}/>}<PrivacyCard title="Shared with developers" detail={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'One small usage report per day (fields listed below). Never your analytics content or account IDs':'No analytics content or account identifiers'} amount={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'Usage report only':'Nothing'} enabled={!!(L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured)}/></div><section className="permission-table"><header><div><span>ACTIVE PERMISSIONS</span><h3>Source-level access</h3></div><small>From your own PCMCP</small></header>{L.status==='paired'&&L.connections.length>0?L.connections.map(c=><div key={c.id}><span className="service-glyph">{String(c.label||c.type).charAt(0).toUpperCase()}</span><b>{c.label||c.type}</b><em>Read-only connector</em><small>{c.enabled?'Reading':'Paused'}</small><button onClick={()=>openModal({live:true,eyebrow:'PERMISSION REVIEW · YOUR PCMCP',title:`${c.label||c.type} access`,content:<EvidenceDetail source={`${c.label||c.type} (${c.type})`} metric="Metrics selected" value={String(c.metrics.length)} recommendation={`This connection only reads. Last read: ${ago(c.last_collected)}. Disconnect it any time from Add Connection.`}/>})}>Review</button></div>):<div><b>No connections yet</b><small>Add a connection to see its access here.</small></div>}</section></div>
 }
 
 function PrivacyCard({ title, detail, amount, enabled, setEnabled }: { title: string; detail: string; amount: string; enabled: boolean; setEnabled?: (v:boolean)=>void }) {
@@ -463,9 +506,10 @@ function PrivacyCard({ title, detail, amount, enabled, setEnabled }: { title: st
 
 function Settings({ notify }: { notify: (s:string)=>void }) {
   const [upd,setUpd]=usePersistentState<boolean>('pcmcp-update-check',true)
-  const [critical,setCritical]=usePersistentState('pcmcp-setting-critical',true),[weekly,setWeekly]=usePersistentState('pcmcp-setting-weekly',true)
-  const [animation,setAnimation]=usePersistentState('pcmcp-setting-animation',true), [sound,setSound]=usePersistentState('pcmcp-setting-sound',false), [humor,setHumor]=usePersistentState('pcmcp-setting-humor',true)
-    return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / PREFERENCES</span><h1>Settings</h1><p>Shape your command center and SideQuest experience. Preferences save as you change them.</p></div></div><div className="settings-panel"><h3>Updates</h3><SettingRow title="Tell me when a new version is out" detail="Once when this page opens, your PCMCP asks pypi.org for the newest version number. PyPI sees this computer's IP address. Nothing about you, your connections or your data is sent." value={upd} setValue={setUpd}/><h3>Experience</h3><SettingRow title="Interface animations" detail="Ambient motion, map particles and chart transitions" value={animation} setValue={setAnimation}/><SettingRow title="SideQuest sounds" detail="Subtle feedback for rewards and battles" value={sound} setValue={setSound}/><SettingRow title="Humorous commentary" detail="Occasional dry observations in your activity feed" value={humor} setValue={setHumor}/><h3>Notifications</h3><SettingRow title="Critical signals" detail="Remembered as a preference. Nothing sends alerts outside this page yet." value={critical} setValue={setCritical}/><SettingRow title="Weekly mission report" detail="Remembered as a preference. Nothing is emailed or sent yet; use Generate report on the Overview." value={weekly} setValue={setWeekly}/><button className="primary-button" onClick={()=>notify('Preferences saved locally')}>Save preferences</button></div></div>
+  const [critical,setCritical]=usePref(P.critical,true),[weekly,setWeekly]=usePref(P.weekly,true)
+  const [animation,setAnimation]=usePref(P.anim,true), [sound,setSound]=usePref(P.sound,false), [humor,setHumor]=usePref(P.humor,true)
+  const [last]=usePref<string>(P.weeklyLast,'')
+  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / PREFERENCES</span><h1>Settings</h1><p>Every switch here does what it says, and saves as you change it.</p></div></div><div className="settings-panel"><h3>Updates</h3><SettingRow title="Tell me when a new version is out" detail="Once when this page opens, your PCMCP asks pypi.org for the newest version number. PyPI sees this computer's IP address. Nothing about you, your connections or your data is sent. When one is out, a banner offers Update now." value={upd} setValue={setUpd}/><h3>Experience</h3><SettingRow title="Interface animations" detail="Pulsing status dots, map particles, chart and menu transitions. Off makes everything still." value={animation} setValue={(v)=>{setAnimation(v);notify(v?'Animations on':'Animations off')}}/><SettingRow title="Sounds" detail="A short soft click when something finishes (a read, a save) and a low one when something fails." value={sound} setValue={(v)=>{setSound(v);if(v)setTimeout(()=>blip('ok'),50)}}/><SettingRow title="Humorous commentary" detail="One dry line under the greeting on the Overview, based on what is really going on." value={humor} setValue={setHumor}/><h3>Notifications</h3><SettingRow title="Critical signals" detail="A Mac notification when a watch rule fires or a source can't be read (in a browser, it asks for notification permission first)." value={critical} setValue={(v)=>{setCritical(v);if(v)askNotifyPermission()}}/><SettingRow title="Weekly report" detail={`Every 7 days while PCMCP is open, a report of your real readings is saved to Documents/PCMCP Reports on this computer. Nothing is emailed. Last saved: ${last?new Date(last).toLocaleDateString():'never'}.`} value={weekly} setValue={setWeekly}/></div></div>
 }
 
 function SettingRow({title,detail,value,setValue}:{title:string;detail:string;value:boolean;setValue?:(v:boolean)=>void}) {
@@ -502,7 +546,7 @@ function SideQuest(p: SideProps) {
       {p.view==='character' && <RealCharacter notify={p.notify}/>}
       {p.view==='connections' && <RealGameConnections notify={p.notify} openModal={p.openModal}/>}
     </main>
-    {p.view==='world' && !selected && <RealQuestBoard accepted={p.accepted} onAccept={p.acceptQuest} onTerritory={(id)=>p.setSelectedTerritory(id)}/>}
+    {p.view==='world' && !selected && <RealQuestBoard accepted={p.accepted} onAccept={p.acceptQuest}/>}
     <RealGameFeed paused={p.feedPaused} setPaused={p.setFeedPaused}/>
   </div>
 }
@@ -568,34 +612,14 @@ function ProfileMenu({openModal,close,connectionCount}:{openModal:(m:ModalState)
     <button disabled={L.status!=='paired'} onClick={()=>{L.unpair();close()}}><Icon name="lock" size={14}/> Unpair this page</button></div>
 }
 
-function ReportBuilder({range,notify}:{range:string;notify:(s:string)=>void}) {
-  const L=useLive()
-  const [sections,setSections]=useState(['health','resources','growth','goals'])
-  const toggle=(id:string)=>setSections(sections.includes(id)?sections.filter(x=>x!==id):[...sections,id])
-  const generate=()=>{
-    if(L.status!=='paired'){notify('Allow this page into PCMCP first. The report only contains real readings.');return}
-    const empty=(why:string)=>({available:false,reason:why})
-    const mine=(ids:string[])=>L.connections.filter(c=>ids.includes(c.type)).map(c=>({label:c.label,type:c.type,enabled:c.enabled,last_collected:c.last_collected,values:L.latest.filter(r=>r.connection===c.id&&c.metrics.includes(r.metric)).map(r=>({metric:r.metric,value:r.value,unit:r.unit,read_at:r.ts}))}))
-    const body:Record<string,unknown>={health:mine(['local']).length?{sources:mine(['local'])}:empty('System Health is not connected'),resources:mine(['local','files']).length?{sources:mine(['local','files'])}:empty('System Health and Files are not connected'),growth:mine(['youtube','github','pypi']).length?{sources:mine(['youtube','github','pypi'])}:empty('YouTube, GitHub and Development are not connected'),goals:empty('PCMCP has no goal setting yet')}
-    const out:Record<string,unknown>={};for(const s of sections)out[s]=body[s]
-    downloadDemoFile('pcmcp-ecosystem-report.json',{title:'PCMCP Ecosystem Report',range,generated:new Date().toISOString(),source:'your own PCMCP, read now',sections:out})
-    notify('Report downloaded. It only contains real readings; empty sections say why.')
-  }
-  return <div className="report-builder"><p>Select the evidence sections to include. The downloaded JSON report is built from your real readings only; a section with nothing to show says so.</p>{[['health','Health summary'],['resources','Resource consumption'],['growth','Growth and engagement'],['goals','Goal progress']].map(([id,label])=><button className={sections.includes(id)?'selected':''} key={id} onClick={()=>toggle(id)}><i>{sections.includes(id)?'✓':''}</i><span>{label}</span></button>)}<button className="primary-button" disabled={!sections.length} onClick={generate}>Generate and download report</button></div>
-}
-
 function WidgetLibrary({hidden,add}:{hidden:string[];add:(id:string)=>void}) {
   const labels:Record<string,string>={performance:'Ecosystem performance',resources:'Resource consumption',growth:'Growth & engagement',goals:'Goal progress'}
   return <div className="widget-library">{Object.entries(labels).map(([id,label])=><button key={id} disabled={!hidden.includes(id)} onClick={()=>add(id)}><Icon name={id==='goals'?'target':'chart'}/><div><b>{label}</b><span>{hidden.includes(id)?'Available to add':'Already on dashboard'}</span></div><em>{hidden.includes(id)?'+':'✓'}</em></button>)}</div>
 }
 
-function NotificationList() {
-  return <div className="modal-activity">{[['Territory under pressure','Memory Hydra gained 4% health','System Fortress · 8m'],['Quest progress verified','Build Destroyer streak reached 7 of 10','Developer Guild · 24m'],['New milestone','Repository crossed 5,000 stars','GitHub Workshop · 42m']].map(x=><div key={x[0]}><b>{x[0]}</b><span>{x[1]}</span><em>{x[2]}</em></div>)}</div>
-}
-
 function GameSettings() {
-  const [animations,setAnimations]=usePersistentState('pcmcp-setting-animation',true),[sounds,setSounds]=usePersistentState('pcmcp-setting-sound',false),[humor,setHumor]=usePersistentState('pcmcp-setting-humor',true)
-  return <div className="modal-settings"><SettingRow title="World animations" detail="Energy flows, ambient enemies and holograms" value={animations} setValue={setAnimations}/><SettingRow title="Realm sounds" detail="Reward and battle feedback" value={sounds} setValue={setSounds}/><SettingRow title="Humorous commentary" detail="Dry observations in the realm feed" value={humor} setValue={setHumor}/></div>
+  const [animations,setAnimations]=usePref(P.anim,true),[sounds,setSounds]=usePref(P.sound,false),[humor,setHumor]=usePref(P.humor,true)
+  return <div className="modal-settings"><SettingRow title="World animations" detail="Energy flows, map particles and transitions (same switch as Settings)" value={animations} setValue={setAnimations}/><SettingRow title="Sounds" detail="Soft click when something finishes" value={sounds} setValue={(v)=>{setSounds(v);if(v)setTimeout(()=>blip('ok'),50)}}/><SettingRow title="Humorous commentary" detail="A dry line on the Overview greeting" value={humor} setValue={setHumor}/></div>
 }
 
 export default App

@@ -5,7 +5,8 @@ the internet except through the existing connectors, and the server only ever bi
 
 Security model (each point is covered by a test in selftest.py):
   * Binds 127.0.0.1 only. A non-loopback --host is refused.
-  * Every request needs `Authorization: Bearer <token>`. The token is random per run, printed only to the
+  * Every request needs `Authorization: Bearer <token>`, except GET /v1/health, which only says that PCMCP is running
+    and its version (no data) so a page can tell "running" from "not running". The token is random per run, printed only to the
     local terminal, never accepted in a URL, compared in constant time.
   * Host header must be 127.0.0.1:<port> or localhost:<port> (blocks DNS rebinding).
   * A request carrying an Origin header is served only if that exact origin is in the owner's allow-list
@@ -52,7 +53,8 @@ def _version():
         from importlib.metadata import version
         return version("pcmcp")
     except Exception:
-        return "0.0"
+        from .. import __version__
+        return __version__
 
 
 PAGE_SHELL = ("<!doctype html><meta charset=utf-8><title>{title}</title><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -61,6 +63,14 @@ PAGE_SHELL = ("<!doctype html><meta charset=utf-8><title>{title}</title><meta na
               "button{{background:#39ff14;color:#000;border:0;padding:10px 18px;border-radius:6px;font-weight:600;cursor:pointer}}"
               "button.g{{background:#333;color:#ddd}}label{{display:block;margin:16px 0;line-height:1.4}}"
               ".b{{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}}.b button{{flex:1 1 140px;min-height:44px}}</style>{body}")
+
+
+def start_command(port=8765, manage=True) -> str:
+    """A command that works from any Terminal: the absolute path of the Python that runs this PCMCP (no PATH needed)."""
+    import shlex
+    import sys
+    argv = [sys.executable, "-m", "pcmcp_swarm", "analytics", "serve"] + (["--port", str(port)] if port != 8765 else []) + (["--allow-manage"] if manage else [])
+    return " ".join(shlex.quote(a) for a in argv)
 
 
 def valid_ui_origin(o: str) -> bool:
@@ -122,6 +132,7 @@ class Server(ThreadingHTTPServer):
         self.token = token or secrets.token_urlsafe(32)
         self.sessions = {}      # session token -> {"origin", "manage", "expires"}  (memory only, gone on restart)
         self.pending = {}       # one-time page tokens -> {"kind", ..., "expires"}
+        self.app_token = None   # set when the PCMCP app started this server (see serve(app_session=...))
         super().__init__((host, port), Handler)
         self.port = self.server_address[1]
 
@@ -141,6 +152,38 @@ class Server(ThreadingHTTPServer):
         for k in [k for k, v in self.sessions.items() if v["expires"] < now - 86400]:
             del self.sessions[k]
         return {x["origin"] for x in self.sessions.values()}
+
+    def restart_soon(self, delay=1.0):
+        """After an update: answer the request first, then replace this process with the newly installed code
+        (same PID, same arguments, same app session token), so the window reloads into the new version."""
+        import os
+        import sys
+
+        def go():
+            time.sleep(delay)
+            try:
+                self.server_close()
+            finally:
+                env = dict(os.environ)
+                if self.app_token:
+                    env["PCMCP_APP_SESSION"] = self.app_token
+                # always re-enter as a module: under `python -m` sys.argv[0] is the __main__.py path, which can't run alone
+                # The working folder must not be able to shadow PCMCP's code: run from the folder that holds the installed
+                # package (so `-m pcmcp_swarm` finds exactly the newly installed copy) and, on Python 3.11+, keep the
+                # working folder off sys.path entirely.
+                env["PYTHONSAFEPATH"] = "1"
+                os.chdir(str(Path(__file__).resolve().parents[2]))
+                os.execve(sys.executable, [sys.executable, "-m", "pcmcp_swarm"] + sys.argv[1:], env)
+        threading.Thread(target=go, daemon=True).start()
+
+    def own_origins(self):
+        """The bundled interface's own addresses. It may be opened as 127.0.0.1 or localhost (both are this server)."""
+        return {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"}
+
+    def mint_session(self, origin, manage, ttl=SESSION_TTL, token=None):
+        tok = token or secrets.token_urlsafe(32)
+        self.sessions[tok] = {"origin": origin, "manage": bool(manage), "expires": time.time() + ttl}
+        return tok
 
     def mint_pending(self, **kw):
         now = time.time()
@@ -185,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _origin_ok(self):
         o = self.headers.get("Origin")
-        return o is None or o in self.server.origins or o in self.server.session_origins()
+        return o is None or o in self.server.origins or o in self.server.session_origins() or o in self.server.own_origins()
 
     def _authed(self):
         """Returns {"manage": bool} when authenticated, else None. The owner's terminal token may do anything the
@@ -201,8 +244,9 @@ class Handler(BaseHTTPRequestHandler):
         # Same-origin GETs carry no Origin header; accept them only when the browser says same-origin and the session
         # was approved for this server's own address (the bundled UI).
         if o is None and self.headers.get("Sec-Fetch-Site") == "same-origin":
-            o = x["origin"] if x and x["origin"] == f"http://127.0.0.1:{self.server.port}" else None
-        if x and o == x["origin"]:
+            o = x["origin"] if x and x["origin"] in self.server.own_origins() else None
+        own = self.server.own_origins()
+        if x and (o == x["origin"] or (o in own and x["origin"] in own)):
             return {"manage": bool(x["manage"] and self.server.allow_manage)}
         return None
 
@@ -298,6 +342,10 @@ class Handler(BaseHTTPRequestHandler):
         if not f.is_file():
             raise ApiError(404, "interface not installed")
         b = f.read_bytes()
+        if f.name == "index.html":
+            meta = (f'<meta name="pcmcp-start" content="{_html.escape(start_command(self.server.port, self.server.allow_manage))}">'
+                    f'<meta name="pcmcp-version" content="{_html.escape(_version())}">')
+            b = b.replace(b"</head>", meta.encode() + b"</head>", 1)
         self.send_response(200)
         self.send_header("Content-Type", self._MIME.get(f.suffix, "application/octet-stream"))
         self.send_header("Content-Length", str(len(b)))
@@ -346,6 +394,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(_p)
             if not self._origin_ok():
                 raise ApiError(403, "origin not allowed")
+            if method == "GET" and _p.rstrip("/") == "/v1/health":
+                # Public, no token: says only that PCMCP is running here and which version. No data.
+                return self._send(200, {"ok": True, "api": "pcmcp.analytics", "version": 1, "pcmcp": _version(),
+                                        "manage": self.server.allow_manage})
             auth = self._authed()
             if not auth:
                 raise ApiError(401, "missing or wrong bearer token")
@@ -440,6 +492,7 @@ def _notifications(srv, limit) -> list:
     eng = srv.engine()
     try:
         out = []
+        names = {c["id"]: c["label"] for c in eng.list()}
         for r in read_jsonl(eng.dir / "receipts.jsonl"):
             k, at, src = r.get("kind"), r.get("at"), r.get("source")
             if k == "alert":
@@ -449,12 +502,40 @@ def _notifications(srv, limit) -> list:
                             "severity": "alert"})
             elif k == "source_inaccessible":
                 out.append({"id": f"inaccessible:{src}:{at}", "at": at, "kind": "source_inaccessible", "source": src,
-                            "title": f"{src} could not be read",
+                            "title": f"{names.get(src, src)} could not be read",
                             "detail": r.get("error") or "last read failed; stored values stay as last known",
                             "severity": "warning"})
         return out[-limit:][::-1]
     finally:
         eng.close()
+
+
+def render_report(r) -> str:
+    """Report data -> a plain HTML page. Every value is text (escaped); the page has no scripts, links or images."""
+    e = _html.escape
+    if not isinstance(r, dict) or not isinstance(r.get("sections"), list) or len(json.dumps(r)) > 60000:
+        raise ApiError(400, "report must be {title, range, generated, sections: [...]} under 60 KB")
+    t = lambda x, n=200: e(str(x if x is not None else "")[:n])
+    parts = [f"<!doctype html><meta charset=utf-8><title>{t(r.get('title') or 'PCMCP Report')}</title>",
+             "<style>body{font:14px system-ui;max-width:900px;margin:30px auto;padding:0 20px;color:#111}h2{margin-top:28px;border-bottom:2px solid #111}"
+             "h3 small{font-weight:400;color:#555;font-size:12px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:5px 8px;text-align:left}.e{color:#666}</style>",
+             f"<h1>{t(r.get('title') or 'PCMCP Report')}</h1><p>Range: {t(r.get('range'))} · Generated {t(r.get('generated'))} · Real readings from PCMCP on this computer only.</p>"]
+    for sec in r["sections"][:20]:
+        if not isinstance(sec, dict):
+            continue
+        parts.append(f"<h2>{t(sec.get('title'))}</h2>")
+        if sec.get("empty"):
+            parts.append(f"<p class=e>{t(sec['empty'])}. Nothing is filled in.</p>")
+            continue
+        for src in (sec.get("sources") or [])[:50]:
+            if not isinstance(src, dict):
+                continue
+            parts.append(f"<h3>{t(src.get('label'))} <small>{t(src.get('type'))} · {t(src.get('status'))} · last read {t(src.get('last') or 'never')}</small></h3>")
+            rows = [x for x in (src.get("rows") or [])[:200] if isinstance(x, dict)]
+            parts.append("<table><tr><th>Metric</th><th>Value</th><th>Read at</th></tr>" + "".join(
+                f"<tr><td>{t(x.get('metric'))}</td><td>{t(x.get('value'))}</td><td>{t(x.get('read'))}</td></tr>" for x in rows) + "</table>"
+                if rows else "<p class=e>No values stored yet.</p>")
+    return "".join(parts)
 
 
 def _shared_note(srv):
@@ -486,7 +567,7 @@ def route(srv, method, path, q, body, auth=None):
         parts = parts[1:]
         if method == "GET":
             if parts == ["health"]:
-                return 200, {"ok": True, "api": "pcmcp.analytics", "version": 1, "manage": srv.allow_manage}
+                return 200, {"ok": True, "api": "pcmcp.analytics", "version": 1, "manage": srv.allow_manage, "pcmcp": _version()}
             if parts == ["update"]:
                 from . import update
                 return 200, update.check(_version())
@@ -575,18 +656,48 @@ def route(srv, method, path, q, body, auth=None):
                 con = connectors.get(c["type"])
                 if con.auth not in ("token", "api_key") or c["type"] == "mcp":
                     raise ApiError(400, "this connection type does not take a key")
-                host = urlparse((c.get("params") or {}).get("api_base") or "https://" + con.default_host).hostname
+                host = urlparse((c.get("params") or {}).get("api_base") or "https://" + (con.key_host(c.get("params") or {}) if hasattr(con, "key_host") else con.default_host)).hostname
                 t = srv.mint_pending(kind="secret", connection=c["id"], label=c["label"], host=host)
                 return 200, {"url": f"http://127.0.0.1:{srv.port}/secret?t={t}", "expires_in": PENDING_TTL}
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "collect":
                 with _LOCK:
                     return 200, {"results": eng.collect(parts[1])}
+            if len(parts) == 3 and parts[0] == "connections" and parts[2] == "meta":
+                b = body or {}
+                if set(b) - {"label", "project"}:
+                    raise ApiError(400, "only label and project can be changed here")
+                with _LOCK:
+                    return 200, _public_connection(eng.update_meta(parts[1], b.get("label"), b.get("project")))
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "enabled":
                 en = (body or {}).get("enabled")
                 if not isinstance(en, bool):
                     raise ApiError(400, "enabled must be true or false")
                 with _LOCK:
                     return 200, _public_connection(eng.set_enabled(parts[1], en))
+            if parts == ["reports", "save"]:
+                # Weekly report: the page sends the report's DATA; PCMCP renders it itself (every value escaped) and saves
+                # ONE html file in a fixed folder under a name it chooses. No page-supplied HTML is ever written.
+                html = render_report((body or {}).get("report"))
+                import datetime as _dt
+                import os as _os
+                folder = Path((srv.cfg.get("analytics") or {}).get("reports_dir") or (Path.home() / "Documents" / "PCMCP Reports")).expanduser()
+                folder.mkdir(parents=True, exist_ok=True)
+                for n in range(1, 100):          # never overwrite, never follow a symlink
+                    f = folder / (f"pcmcp-report-{_dt.date.today().isoformat()}" + (f"-{n}" if n > 1 else "") + ".html")
+                    try:
+                        fd = _os.open(str(f), _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL | getattr(_os, "O_NOFOLLOW", 0), 0o644)
+                    except FileExistsError:
+                        continue
+                    with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(html)
+                    return 200, {"saved": str(f)}
+                raise ApiError(409, "too many reports saved today")
+            if parts == ["update", "apply"]:
+                from . import update
+                r = update.apply(_version())
+                if r.get("installed"):
+                    srv.restart_soon()
+                return 200, r          # failures carry error + pip's own last lines for the page to show
             if parts == ["game", "config"]:
                 from . import game
                 try:
@@ -649,8 +760,109 @@ def _auto_collect(srv, hours, stop, first_delay=60, period=None):
         first_delay = 0
 
 
-def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: print(m, flush=True), auto_collect_hours=6):
-    srv = Server(cfg, paths, port, origins, allow_manage)
+def port_holder(port: int) -> dict | None:
+    """Who is listening on 127.0.0.1:<port>? {"pid", "command", "pcmcp": bool, "version"} or None if nobody.
+    Uses lsof/ps (macOS and Linux). 'pcmcp' is true only when the process command line runs pcmcp_swarm or pcmcp."""
+    import json as _json
+    import subprocess
+    import urllib.request
+    try:
+        out = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True, timeout=5).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        out = []
+    pid = int(out[0]) if out and out[0].isdigit() else None
+    cmd = ""
+    if pid:
+        try:
+            cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    version = None
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=2) as r:
+            h = _json.loads(r.read() or b"{}")
+            if h.get("api") == "pcmcp.analytics":
+                version = h.get("pcmcp") or "older than 1.5"
+    except Exception as e:      # an old PCMCP answers 401 with its own error text
+        body = getattr(e, "read", lambda: b"")()
+        if b"bearer token" in (body or b""):
+            version = "older than 1.5"
+    if not pid and version is None:
+        return None
+    # Only a process whose own command line runs PCMCP may be stopped by --replace (a health answer alone could come
+    # from a different program than the PID lsof picked).
+    is_pcmcp = "pcmcp" in cmd.lower()
+    return {"pid": pid, "command": cmd, "pcmcp": is_pcmcp, "version": version}
+
+
+def stop_old_pcmcp(port: int, out=print, wait=8.0) -> bool:
+    """Stops the PCMCP that holds the port. Never touches a process that is not PCMCP."""
+    import os
+    import signal
+    h = port_holder(port)
+    if not h:
+        return True
+    if not h["pcmcp"] or not h["pid"]:
+        return False
+    out(f"Stopping the old PCMCP (process {h['pid']}, version {h['version'] or 'unknown'}) on port {port}...")
+    try:
+        os.kill(h["pid"], signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        out("Not allowed to stop it (it belongs to another user).")
+        return False
+    end = time.time() + wait
+    while time.time() < end:
+        time.sleep(0.25)
+        if not port_holder(port):
+            return True
+    return False
+
+
+def busy_message(port: int, h: dict) -> str:
+    if h and h["pcmcp"]:
+        return (f"Port {port} is already used by PCMCP (process {h['pid'] or 'unknown'}, version {h['version'] or 'unknown'}).\n"
+                f"Your dashboard is probably already running: open http://127.0.0.1:{port}/\n"
+                f"To replace that old PCMCP with this one, run the same command with --replace (it stops only that PCMCP process).")
+    who = f"process {h['pid']} ({h['command'][:120]})" if h and h["pid"] else "another program"
+    return (f"Port {port} is used by {who}, which is not PCMCP, so it was left alone.\n"
+            f"Start PCMCP on another port with --port 8766 (or close that program).")
+
+
+def write_app_session(paths, port, token):
+    """For the PCMCP app: where to find this server and the session it may use. Private file (0600)."""
+    import os
+    f = paths["analytics"] / "app-session.json"
+    data = json.dumps({"port": port, "token": token, "pid": os.getpid(), "version": _version(), "at": time.time()})
+    fd = os.open(str(f), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(data)
+    return f
+
+
+def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: print(m, flush=True), auto_collect_hours=6,
+          replace=False, app_session=False):
+    import errno
+    import os
+    import sys
+    try:
+        srv = Server(cfg, paths, port, origins, allow_manage)
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        h = port_holder(port)
+        if replace and h and h["pcmcp"] and stop_old_pcmcp(port, out):
+            srv = Server(cfg, paths, port, origins, allow_manage)
+        else:
+            out(busy_message(port, h))
+            raise SystemExit(3)
+    if app_session:
+        # The app opens the dashboard with this session already approved (no Allow window). Token reused across an
+        # update restart so the open window keeps working.
+        srv.app_token = srv.mint_session(f"http://127.0.0.1:{srv.port}", allow_manage, ttl=10 * 365 * 86400,
+                                         token=os.environ.get("PCMCP_APP_SESSION") or None)
+        write_app_session(paths, srv.port, srv.app_token)
     stop = threading.Event()
     if auto_collect_hours:
         threading.Thread(target=_auto_collect, args=(srv, auto_collect_hours, stop), daemon=True).start()
@@ -663,6 +875,12 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
         out("Owner token not printed (output is not a terminal, so it could end up in a log file). Browser apps pair with the Allow button.")
     out("Allowed browser origins: " + (", ".join(sorted(srv.origins)) or "none (command-line clients only)"))
     out("Changing connections: " + ("ENABLED" if allow_manage else "off (read-only)"))
+    out(f"Dashboard: http://127.0.0.1:{srv.port}/")
+    import signal
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    except ValueError:      # not the main thread (tests): leave signals alone
+        pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

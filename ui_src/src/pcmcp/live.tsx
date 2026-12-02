@@ -2,14 +2,29 @@
 // with its demo data when PCMCP is not running, not paired, or a territory has no real connection.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { PcmcpClient, statusTag } from './pcmcp-client.js'
+import { systemNotify } from './prefs'
 import type { Connection, MetricInfo } from './pcmcp-client.js'
 
 // Served by `pcmcp analytics serve` (any port): use the page's own origin. Vite dev server (5173) or an explicit env keeps the old default.
 const _loop = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname) && window.location.port !== '5173'
 const API = (import.meta as any).env?.VITE_PCMCP_API || (_loop ? window.location.origin : 'http://127.0.0.1:8765')
 
+// The PCMCP app opens this page with its own already-approved session in the URL fragment (never sent to any server).
+// Store it like a normal pairing, then remove it from the address so it is not kept in history.
+;(() => {
+  const m = /[#&]pcmcp-session=([A-Za-z0-9_-]{20,})(?:&manage=([01]))?/.exec(window.location.hash || '')
+  if (!m) return
+  try { window.sessionStorage.setItem('pcmcp.session', JSON.stringify({ token: m[1], manage: m[2] === '1', api: window.location.origin })) } catch { /* private mode */ }
+  try { history.replaceState(null, '', window.location.pathname + window.location.search) } catch { /* ignore */ }
+})()
+
+// The server writes the exact command that starts it (absolute Python path, works in any Terminal) into the page.
+export const START_COMMAND = (document.querySelector('meta[name="pcmcp-start"]') as HTMLMetaElement | null)?.content
+  || 'pcmcp analytics serve --allow-manage'
+export const IN_APP = /PCMCPApp/.test(navigator.userAgent)
+
 export type LiveSample = { connection: string; source: string; metric: string; value: number; unit: string; kind: string; ts: string }
-export type LiveStatus = 'checking' | 'offline' | 'unpaired' | 'paired'
+export type LiveStatus = 'checking' | 'offline' | 'error' | 'unpaired' | 'paired'
 
 // Which designed territory is backed by which real connector. Territories not listed here have no connector yet.
 export const LIVE_MAP: Record<string, { type: string; field?: { key: string; label: string; placeholder: string }; blurb: string }> = {
@@ -19,20 +34,29 @@ export const LIVE_MAP: Record<string, { type: string; field?: { key: string; lab
   github: { type: 'github', field: { key: 'repo', label: 'Repository (owner/name)', placeholder: 'Missprincessish/PCMCP' }, blurb: 'Public repository stats. Traffic needs a token you enter on this computer' },
   youtube: { type: 'youtube', field: { key: 'channel_id', label: 'Channel ID (starts with UC)', placeholder: 'UC...' }, blurb: 'Public channel stats. Needs a YouTube API key you enter on this computer' },
 }
-export const NO_CONNECTOR_NOTE: Record<string, string> = {
-  ai: 'No real connector for AI agents yet.',
-  ads: 'Google Ads is not connected: no tested connector and no sign-in exists yet.',
-  business: 'No real connector for business analytics yet.',
-}
+// Pages with several possible sources (each its own card). 'csv:ads' = a CSV import marked for that page.
+export const MULTI_MAP: Record<string, string[]> = { ai: ['deja'], ads: ['meta_ads', 'instagram', 'tiktok', 'facebook_page', 'threads', 'pinterest', 'mailchimp', 'csv:ads'], business: ['stripe', 'shopify', 'gumroad', 'plausible', 'csv:business'] }
+export const NO_CONNECTOR_NOTE: Record<string, string> = {}
+const inMulti = (t: string, c: Connection) => (MULTI_MAP[t] || []).some(x => { const [ty, kind] = x.split(':'); return c.type === ty && (!kind || (c.params as any)?.kind === kind) })
+export const ALL_TERRITORIES = () => [...Object.keys(LIVE_MAP), ...Object.keys(MULTI_MAP)]
 
 const NAMES: Record<string, string> = {
   'disk.free_bytes': 'Disk free', 'disk.used_percent': 'Disk used', 'cpu.load_1m': 'CPU load (1 min)', 'memory.available_bytes': 'Memory available',
   'pcmcp.bots_ops_total': 'Bot operations', 'pcmcp.bots_errors_total': 'Bot errors', 'pcmcp.bots_problem_count': 'Bots flagged',
   'pypi.downloads_daily_with_mirrors': 'Downloads/day (incl. mirrors)', 'pypi.downloads_daily_without_mirrors': 'Downloads/day (excl. mirrors)',
-  'posthog.active_installs_daily': 'Active installs/day', 'posthog.returning_installs_daily': 'Returning installs/day', 'posthog.new_installs_daily': 'New installs/day',
+  'posthog.active_installs_daily': 'Active installs/day', 'posthog.returning_installs_daily': 'Returning installs/day', 'posthog.new_installs_daily': 'New installs/day', 'posthog.installs_total': 'Installs ever reported (tests excluded)',
   'github.release_asset_downloads': 'Release file downloads',
+  'agents.sessions': 'Sessions, all agents', 'agents.messages': 'Messages, all agents', 'agents.sessions_by_agent': 'Sessions', 'agents.messages_by_agent': 'Messages',
+  'agents.sessions_by_project': 'Sessions in project', 'agents.memory_recalls': 'Memory recalls (deja)',
+  'ads.spend_daily': 'Ad spend', 'ads.impressions_daily': 'Impressions', 'ads.clicks_daily': 'Clicks', 'ads.reach_daily': 'Reach',
+  'facebook.page_followers': 'Page followers', 'facebook.page_likes': 'Page likes', 'threads.followers': 'Threads followers', 'threads.views_30d': 'Views (30 days)', 'threads.likes_30d': 'Likes (30 days)', 'threads.replies_30d': 'Replies (30 days)', 'threads.reposts_30d': 'Reposts (30 days)',
+  'pinterest.followers': 'Pinterest followers', 'pinterest.monthly_views': 'Monthly views', 'pinterest.pins': 'Pins', 'web.visitors_daily': 'Visitors', 'web.pageviews_daily': 'Page views', 'email.subscribers': 'Subscribers', 'email.open_rate': 'Open rate',
+  'instagram.followers': 'Instagram followers', 'instagram.following': 'Following', 'instagram.posts': 'Posts', 'instagram.recent_likes': 'Likes on latest 25 posts', 'instagram.recent_comments': 'Comments on latest 25 posts',
+  'tiktok.followers': 'TikTok followers', 'tiktok.likes_total': 'Total likes', 'tiktok.videos': 'Videos', 'tiktok.recent_views': 'Views on latest 20 videos',
+  'sales.revenue_daily': 'Sales', 'sales.orders_daily': 'Charges', 'sales.refunds_daily': 'Refunds',
+  'files.count': 'Files', 'files.total_bytes': 'Total size', 'files.changed_24h': 'Files changed in the last 24 h',
 }
-export const metricLabel = (m: string) => NAMES[m] || m.replace(/[._]/g, ' ').replace(/^./, c => c.toUpperCase())
+export const metricLabel = (m: string) => NAMES[m] || (m.startsWith('csv.') ? m.slice(4).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()) + ' (CSV)' : '') || m.replace(/[._]/g, ' ').replace(/^./, c => c.toUpperCase())
 export function formatValue(v: number, unit: string) {
   if (unit === 'bytes') { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0, x = v; while (x >= 1024 && i < u.length - 1) { x /= 1024; i++ } return `${x.toFixed(i ? 1 : 0)} ${u[i]}` }
   if (unit === 'percent') return `${v.toFixed(1)}%`
@@ -41,7 +65,7 @@ export function formatValue(v: number, unit: string) {
 export const ago = (iso?: string | null) => { if (!iso) return 'never'; const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000); return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} hr ago` : `${Math.round(s / 86400)} days ago` }
 
 type Live = {
-  client: PcmcpClient; status: LiveStatus; manage: boolean; connections: Connection[]; latest: LiveSample[]; changes: any[]; privacy: any | null
+  client: PcmcpClient; status: LiveStatus; errorText: string; serverVersion: string; manage: boolean; connections: Connection[]; latest: LiveSample[]; changes: any[]; privacy: any | null
   notifications: any[]; rules: any[]; tracked: Record<string, number>; game: any; setGame: (g: any) => void
   pair: () => Promise<void>; unpair: () => void; refresh: () => Promise<void>
   connectionFor: (territory: string) => Connection | undefined
@@ -56,6 +80,8 @@ export const useLive = () => { const c = useContext(Ctx); if (!c) throw new Erro
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const client = useMemo(() => new PcmcpClient({ api: API, storage: window.sessionStorage }), [])
   const [status, setStatus] = useState<LiveStatus>('checking')
+  const [errorText, setErrorText] = useState('')
+  const [serverVersion, setServerVersion] = useState('')
   const [manage, setManage] = useState(client.manage)
   const [connections, setConnections] = useState<Connection[]>([])
   const [latest, setLatest] = useState<LiveSample[]>([])
@@ -72,16 +98,30 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     if (busy.current) return
     busy.current = true
     try {
-      if (!client.paired) { setStatus((await client.available()) ? 'unpaired' : 'offline'); return }
+      const h = await client.health()
+      if (h?.pcmcp) setServerVersion(h.pcmcp)
+      if (!client.paired) { setStatus((h || await client.available()) ? 'unpaired' : 'offline'); return }
       const [c, s, ch, pv, tt, nt, rl, gm] = await Promise.all([client.connections(), client.summary() as Promise<any>, client.changes({ limit: 20 }), client.privacy(), client.downloadsTotal(), client.notifications(20), client.rules(), client.game()])
-      setTotals(tt.totals || []); setConnections(c.connections); setLatest(s.latest || []); setChanges(ch.changes); setPrivacy(pv); setManage(client.manage); setStatus('paired')
+      setTotals(tt.totals || []); setConnections(c.connections); setLatest(s.latest || []); setChanges(ch.changes); setPrivacy(pv); setManage(client.manage); setStatus('paired'); setErrorText('')
       setNotifications(nt.notifications || []); setRules(rl.rules || []); setGame(gm || null)
+      // Critical signals: tell the owner once about each NEW alert (ids remembered on this computer).
+      try {
+        const seen: string[] = JSON.parse(localStorage.getItem('pcmcp-notified') || 'null') ?? null
+        const ids = (nt.notifications || []).map((n: any) => n.id)
+        if (seen === null) localStorage.setItem('pcmcp-notified', JSON.stringify(ids))   // first run: don't replay history
+        else { const fresh = (nt.notifications || []).filter((n: any) => !seen.includes(n.id)); fresh.slice(0, 4).forEach((n: any) => systemNotify('PCMCP: ' + n.title, String(n.detail || ''))); if (fresh.length > 4) systemNotify('PCMCP', `${fresh.length - 4} more alerts: open the dashboard to see them all`); if (fresh.length) localStorage.setItem('pcmcp-notified', JSON.stringify([...seen, ...fresh.map((n: any) => n.id)].slice(-500))) }
+      } catch { /* storage unavailable */ }
       const tk: Record<string, number> = {}
       await Promise.all((c.connections as Connection[]).filter(x => x.type === 'files').map(async x => { try { tk[x.id] = (await client.states(x.id)).tracked } catch { /* keep unknown */ } }))
       setTracked(tk)
     } catch (e: any) {
       // Any failure means what we hold is no longer current. It is hidden below (gated on status), never shown as live.
-      setStatus(e && e.status === 401 && !client.paired ? 'unpaired' : e && e.status === 401 ? 'unpaired' : 'offline')
+      // 401: the approval expired or PCMCP restarted -> pair again. A network failure -> really not running.
+      // Anything else: PCMCP IS running but answered with an error -> say so, with its own words.
+      if (e && e.status === 401) setStatus('unpaired')
+      else if (e && e.status === 0) setStatus((await client.available()) ? 'error' : 'offline')
+      else { setStatus('error'); setErrorText(String(e?.message || e)) }
+      if (e && e.status === 0) setErrorText('it did not answer this page in time. Try Check again.')
     } finally { busy.current = false }
   }, [client])
 
@@ -98,7 +138,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const fresh = status === 'paired'      // nothing from PCMCP is shown as live unless the source answered and we are paired
   const gConnections = fresh ? connections : []
   const gLatest = fresh ? latest : []
-  const connectionFor = useCallback((t: string) => { const m = LIVE_MAP[t]; return m ? gConnections.find(c => c.type === m.type) : undefined }, [gConnections])
+  const connectionFor = useCallback((t: string) => { const m = LIVE_MAP[t]; if (MULTI_MAP[t]) { const all = gConnections.filter(c => inMulti(t, c)); return all.find(c => ['ok', 'partial'].includes(statusTag(c))) || all[0] } return m ? (gConnections.filter(c => c.type === m.type).find(c => ['ok', 'partial'].includes(statusTag(c))) || gConnections.find(c => c.type === m.type)) : undefined }, [gConnections])
   const isFresh = (c: Connection) => { const g = statusTag(c); return g === 'ok' || g === 'partial' }
   const liveFor = useCallback((t: string) => { const c = connectionFor(t); return !!c && isFresh(c) }, [connectionFor])
   const metricsFor = useCallback((t: string) => {
@@ -127,13 +167,14 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           : { latest: { label: metricLabel(n), value: 'Not connected', stale: true }, older: [] as any[] }
       }
       const act = usage('posthog.active_installs_daily'), ret = usage('posthog.returning_installs_daily')
-      const core = [...tl.filter((x: any) => x.incl), act.latest, ret.latest]
+      const totalInst = ph && isFresh(ph) ? gLatest.find((x: any) => x.connection === ph.id && x.metric === 'posthog.installs_total') : undefined
+      const core = [...tl.filter((x: any) => x.incl), ...(totalInst ? [{ label: metricLabel('posthog.installs_total'), value: formatValue(totalInst.value, totalInst.unit), stale: false }] : []), act.latest, ret.latest]
       return [...core, ...tl.filter((x: any) => !x.incl), ...gh, ...act.older, ...ret.older, ...out].map(({ label, value, stale }: any) => ({ label, value, stale }))
     }
     return out
   }, [connectionFor, gLatest, totals, fresh, tracked])
-  const liveCount = useMemo(() => Object.keys(LIVE_MAP).filter(t => liveFor(t)).length, [liveFor])
-  const value: Live = { client, status, manage, connections: gConnections, latest: gLatest, changes: fresh ? changes : [], privacy: fresh ? privacy : null, notifications: fresh ? notifications : [], rules: fresh ? rules : [], game: fresh ? game : null, setGame, tracked, pair, unpair, refresh, setReporting, connectionFor, liveCount, liveFor, metricsFor }
+  const liveCount = useMemo(() => ALL_TERRITORIES().filter(t => liveFor(t)).length, [liveFor])
+  const value: Live = { client, status, errorText, serverVersion, manage, connections: gConnections, latest: gLatest, changes: fresh ? changes : [], privacy: fresh ? privacy : null, notifications: fresh ? notifications : [], rules: fresh ? rules : [], game: fresh ? game : null, setGame, tracked, pair, unpair, refresh, setReporting, connectionFor, liveCount, liveFor, metricsFor }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 
@@ -141,26 +182,38 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
 
 export function LiveStatusBar({ openModal, notify }: { openModal: (m: any) => void; notify: (s: string) => void }) {
   const L = useLive()
-  const msg = L.status === 'paired' ? `PCMCP on this computer: connected${L.manage ? ', can add and change connections' : ', read-only'}`
-    : L.status === 'unpaired' ? 'PCMCP is running on this computer, but this app is not allowed in yet'
-    : L.status === 'offline' ? 'PCMCP is not running on this computer, so everything here is demo data'
+  const msg = L.status === 'paired' ? `PCMCP ${L.serverVersion} on this computer: connected${L.manage ? ', can add and change connections' : ', read-only'}`
+    : L.status === 'unpaired' ? `PCMCP ${L.serverVersion} is running on this computer, but this page is not allowed in yet`
+    : L.status === 'error' ? `PCMCP is running, but it answered with an error: ${L.errorText || 'unknown error'}`
+    : L.status === 'offline' ? 'PCMCP is not running on this computer, so nothing here can be read'
     : 'Looking for PCMCP on this computer…'
   const doPair = async () => { try { await L.pair(); notify('Paired with PCMCP on this computer') } catch (e: any) { notify(e.message || 'Pairing did not finish') } }
   return <div className="custom-connection" data-live-status={L.status} style={{ alignItems: 'center' }}>
     <div><span>LIVE DATA · YOUR PCMCP</span><p style={{ margin: '4px 0 0' }}>{msg}</p>
-      {L.status === 'offline' && <small style={{ opacity: .7 }}>Start it with: pcmcp analytics serve --origin {window.location.origin} --allow-manage</small>}</div>
+      {L.status === 'offline' && <StartHelp notify={notify} />}</div>
     {L.status === 'unpaired' && <button className="primary-button" onClick={doPair}>Pair with PCMCP</button>}
+    {L.status === 'error' && <button className="secondary-button" onClick={() => L.refresh()}>Check again</button>}
     {L.status === 'paired' && !L.manage && <button className="secondary-button" onClick={doPair}>Allow adding connections</button>}
     {L.status === 'paired' && <button className="secondary-button" onClick={() => { L.unpair(); notify('Disconnected from PCMCP. Your data stays on your computer.') }}>Unpair</button>}
     {L.status === 'offline' && <button className="secondary-button" onClick={() => L.refresh()}>Check again</button>}
   </div>
 }
 
+export function StartHelp({ notify }: { notify: (s: string) => void }) {
+  const copy = async () => { try { await navigator.clipboard.writeText(START_COMMAND); notify('Copied. Paste it into Terminal and press Return.') } catch { notify('Select the command and copy it.') } }
+  return <div data-start-help style={{ display: 'grid', gap: 6, marginTop: 6 }}>
+    <small style={{ opacity: .85 }}>Easiest: open the <b>PCMCP</b> app from your Applications folder or Dock. Or paste this into Terminal (works from any folder):</small>
+    <code style={{ userSelect: 'all', fontSize: 12, padding: '6px 8px', background: 'rgba(255,255,255,.06)', borderRadius: 6, wordBreak: 'break-all' }}>{START_COMMAND}</code>
+    <div><button className="secondary-button" onClick={copy}>Copy command</button></div></div>
+}
+
 export function LiveCardBlock({ territory, name, openModal, notify }: { territory: string; name: string; openModal: (m: any) => void; notify: (s: string) => void }) {
   const L = useLive()
   const map = LIVE_MAP[territory]
   const conn = L.connectionFor(territory)
-  if (!map) return <div className="permission-row" data-live-card={territory}><span>NOT CONNECTABLE YET</span><small>{NO_CONNECTOR_NOTE[territory]}</small></div>
+  if (!map) { const n = L.connections.filter(c => inMulti(territory, c)).length
+    return <div data-live-card={territory}><div className="permission-row"><span>{n ? `${n} source${n === 1 ? '' : 's'} connected on this page` : 'Several sources can feed this page. Open it to connect one.'}</span></div>
+      <div className="connection-actions"><button onClick={() => window.dispatchEvent(new CustomEvent('pcmcp-territory', { detail: territory }))}>Open {name}</button></div></div> }
   if (conn) {
     const tag = statusTag(conn)
     const storedRows = L.latest.filter((r: any) => r.connection === conn.id && conn.metrics.includes(r.metric))
@@ -203,8 +256,8 @@ export function AddLive({ territory, existing, close, notify }: { territory: str
   useEffect(() => { if (existing) loadMetrics(existing).catch(e => setErr(e.message)) }, [])  // eslint-disable-line
   if (!map) return <p>No real connector exists for this territory yet.</p>
   if (L.status !== 'paired') return <div className="evidence-detail" style={{ display: 'block' }}>
-    <p>{L.status === 'offline' ? 'PCMCP is not running on this computer. Start it, then try again.' : 'Allow this app to talk to your PCMCP first. A small window from your own computer will ask you to approve it.'}</p>
-    <p style={{ opacity: .7 }}>{L.status === 'offline' ? `pcmcp analytics serve --origin ${window.location.origin} --allow-manage` : 'Nothing is shared with anyone. PCMCP stays on this computer.'}</p>
+    <p>{L.status === 'offline' ? 'PCMCP is not running on this computer. Start it, then try again.' : L.status === 'error' ? `PCMCP answered with an error: ${L.errorText}` : 'Allow this app to talk to your PCMCP first. A small window from your own computer will ask you to approve it.'}</p>
+    {L.status === 'offline' ? <StartHelp notify={notify} /> : <p style={{ opacity: .7 }}>Nothing is shared with anyone. PCMCP stays on this computer.</p>}
     {L.status === 'unpaired' && <button className="primary-button" data-live-action="pair" onClick={async () => { try { await L.pair() } catch (e: any) { setErr(e.message) } }}>Pair with PCMCP</button>}
     {err && <p role="alert">{err}</p>}</div>
   if (!L.manage) return <div className="evidence-detail" style={{ display: 'block' }}>

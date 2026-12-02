@@ -75,23 +75,34 @@ PCMCP is two things in one repo:
 | Trigger parser: a command quoted inside a normal sentence is never executed | 10/10 unit tests; line-anchored full-match parsing |
 | Cross-platform selftest | 57/57 on macOS (arm64) and Linux, verified from a fresh public-repo download; Windows not yet run |
 
-## Analytics dashboard
+## Analytics dashboard (now an app)
 
-PCMCP 1.4.0 ships a dashboard you run on your own computer. It shows how people are using and downloading PCMCP, next to the rest of your tools, and it never leaves your machine.
+PCMCP shows your own numbers in a dashboard on your computer. Nothing on it is made up: anything empty says what to connect.
+
+**On a Mac, install the app once:**
 
 ```
-pcmcp analytics serve --allow-manage
+pip install --upgrade pcmcp
+pcmcp app
 ```
 
-Open the address it prints (loopback only, for example http://127.0.0.1:8765/). Click **Add Connection**, then **Pair with PCMCP**, and press **Allow** in the small window. Tick the box for change access if you want to add connections or switch usage reporting from the page.
+That puts **PCMCP** in your Applications folder and opens it. From then on, open it like any app (Launchpad, Spotlight, Dock). It starts PCMCP for you and opens the dashboard already connected. Close the window and it keeps running in the menu bar so your daily numbers keep being saved; quit from the menu-bar icon. "Start PCMCP When I Log In" is in that menu. When a new version is out, the dashboard shows **Update now**: one click installs it and restarts.
 
-What you see first, on the Development page:
+**Anywhere else (or without the app):** `pcmcp analytics serve --allow-manage`, then open the address it prints (for example http://127.0.0.1:8765/), click **Pair with PCMCP**, tick **Also let it add, change and remove connections** (without it the page can only look), and press **Allow**. If the port is taken, PCMCP says by what; `--replace` swaps out an older PCMCP.
 
-- **Total downloads** (including mirrors) with the day counting started and the day it was last saved. It is a running total of the days saved on this computer, not an all-time figure. Days that could not be saved are listed as missing, never filled in.
-- **Active installs per day** and **Returning installs per day**. These need your own PostHog project connected. Until then the tiles say **Not connected**. They show no estimate.
-- Breakdowns after that: PyPI downloads per day with and without mirrors, and GitHub release-file downloads as a separate source. Sources are never added together.
+What you can track:
 
-Downloads are not people. PyPI counts include mirrors and automated installs, and an install is not a person.
+- **System Health:** this computer's disk, memory, load and PCMCP's own bots.
+- **Files & Storage:** as many folders as you like, each its own card, grouped in project tabs. File count, total size and files changed in the last 24 hours, plus a change feed. Names, sizes and dates only, never file contents.
+- **Development:** PyPI downloads for any package, plus installs and returning installs from your own PostHog project (test installs excluded).
+- **GitHub, YouTube:** public stats; traffic and YouTube need your own key, typed on a page from your own computer.
+- **AI Agents:** sessions and messages per agent and per project, if you use [deja-vu](https://github.com/vshulcz/deja-vu) (MIT, by Vladislav Shulcz; PCMCP calls it, it doesn't include it).
+- **Advertising, social and email:** Facebook & Instagram ads (Meta Ads), Instagram, TikTok, Threads, Facebook Page, Pinterest and Mailchimp with your own keys, and any other platform (Google Ads, TikTok Ads, LinkedIn, X...) through a CSV export.
+- **Business:** Stripe (restricted read-only key), Shopify, Gumroad, Plausible website visitors, and any sales platform's CSV export, plus a downloads → installs → returning funnel.
+
+Also: watch rules and alerts (Mac notifications), **Generate report** shown right in the page (download or print if you want), a weekly report saved to Documents/PCMCP Reports, custom dashboards, and a SideQuest game mode driven by the same real data.
+
+Downloads are not people. PyPI counts include mirrors and automated installs, and an install is not a person. Sources are never added together.
 
 ### How the numbers stay current
 

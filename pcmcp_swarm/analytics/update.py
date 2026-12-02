@@ -2,6 +2,7 @@
 
 What leaves this computer: an ordinary HTTPS request to pypi.org (so PyPI sees this computer's IP address and the
 'pcmcp-analytics' user agent). No install id, no version, no connection or metric data is put in the request.
+PCMCP_UPDATE_URL (tests only) points the check at another https:// or loopback address instead of pypi.org.
 It only runs when the dashboard asks (the dashboard asks once when it opens, and not at all when the owner turns
 the check off in Settings). The answer is kept in memory for six hours so repeated opens do not repeat the request."""
 from __future__ import annotations
@@ -34,7 +35,9 @@ def check(current: str, now=time.time) -> dict:
             latest, at = hit[1], hit[2]
         else:
             try:
-                data = _fetch(PYPI_URL, timeout=8)
+                import os
+                # PCMCP_UPDATE_URL: test hook (https or loopback only, enforced by the fetch helper)
+                data = _fetch(os.environ.get("PCMCP_UPDATE_URL") or PYPI_URL, timeout=8)
                 latest = str(((data or {}).get("info") or {}).get("version") or "")
             except ConnectorError as e:
                 return {"current": current, "latest": None, "newer": False, "error": str(e)}
@@ -44,3 +47,31 @@ def check(current: str, now=time.time) -> dict:
     newer = bool(c and l and l > c)
     return {"current": current, "latest": latest or None, "newer": newer, "checked_at": at,
             "notes_url": NOTES_URL.format(v=latest) if newer else None}
+
+
+def apply(current: str, run=None) -> dict:
+    """One-click update: install the newest PCMCP from PyPI into THIS Python (the one running the dashboard).
+    Only the 'pcmcp' package at the exact version PyPI just reported is requested. Returns what happened, with
+    pip's last lines on failure so the page can show the real reason."""
+    import subprocess
+    import sys
+    _cache.pop("v", None)
+    info = check(current)
+    if info.get("error"):
+        return {"installed": False, "error": "could not ask pypi.org for the newest version: " + info["error"]}
+    if not info.get("newer"):
+        return {"installed": False, "up_to_date": True, "current": current, "latest": info.get("latest")}
+    latest = info["latest"]
+    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", f"pcmcp=={latest}"]
+    run = run or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=600))
+    try:
+        r = run(cmd)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"installed": False, "error": f"could not run pip: {e}"}
+    full = ((r.stdout or "") + (r.stderr or "")).strip()
+    tail = "\n".join(full.splitlines()[-8:])
+    if r.returncode != 0:
+        hint = (" This Python is managed by another tool; update with that tool (for example: pipx upgrade pcmcp)."
+                if "externally-managed" in full else "")
+        return {"installed": False, "error": "pip could not install the update." + hint, "detail": tail}
+    return {"installed": True, "from": current, "to": latest, "restarting": True, "detail": tail}
