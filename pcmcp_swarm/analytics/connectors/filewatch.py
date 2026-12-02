@@ -38,7 +38,7 @@ def normalize_folder(raw) -> str:
         s = unquote(urlparse(s).path)
     if "\\" in s and os.sep == "/":
         s = re.sub(r"\\(.)", r"\1", s)          # Terminal drag-and-drop escapes: My\ Folder -> My Folder
-    s = os.path.expandvars(os.path.expanduser(s))
+    s = os.path.expanduser(s)                   # ~ only: no $VAR expansion (could echo environment values back)
     if len(s) > 1:
         s = s.rstrip("/\\") or s
     return os.path.abspath(s) if s else ""
