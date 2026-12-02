@@ -347,10 +347,13 @@ def main(argv=None) -> int:
             except ValueError: j = None
             return r.status, dict(r.getheaders()), j, data
 
-        s0 = req("GET", "/v1/health", token=False)[0]
-        s1 = req("GET", "/v1/health", extra={"Authorization": "Bearer wrong"})[0]
-        s2 = req("GET", "/v1/health?token=" + srv.token, token=False)[0]
+        s0 = req("GET", "/v1/connections", token=False)[0]
+        s1 = req("GET", "/v1/connections", extra={"Authorization": "Bearer wrong"})[0]
+        s2 = req("GET", "/v1/connections?token=" + srv.token, token=False)[0]
         check("API: no token, wrong token and token-in-URL are all refused (401)", (s0, s1, s2) == (401, 401, 401), (s0, s1, s2))
+        hs, _, hj, _ = req("GET", "/v1/health", token=False)
+        check("API: /v1/health answers without a token and holds no data (running check only)",
+              hs == 200 and set(hj or {}) <= {"ok", "api", "version", "pcmcp", "manage"}, (hs, hj))
         check("API: valid token works", req("GET", "/v1/health")[0] == 200)
         check("API: wrong Host header (DNS rebinding) is refused", req("GET", "/v1/health", host="evil.example")[0] == 403)
         st, hd, _, _ = req("GET", "/v1/health", origin="https://evil.example")

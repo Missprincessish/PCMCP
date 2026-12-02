@@ -44,3 +44,30 @@ def check(current: str, now=time.time) -> dict:
     newer = bool(c and l and l > c)
     return {"current": current, "latest": latest or None, "newer": newer, "checked_at": at,
             "notes_url": NOTES_URL.format(v=latest) if newer else None}
+
+
+def apply(current: str, run=None) -> dict:
+    """One-click update: install the newest PCMCP from PyPI into THIS Python (the one running the dashboard).
+    Only the 'pcmcp' package at the exact version PyPI just reported is requested. Returns what happened, with
+    pip's last lines on failure so the page can show the real reason."""
+    import subprocess
+    import sys
+    _cache.pop("v", None)
+    info = check(current)
+    if info.get("error"):
+        return {"installed": False, "error": "could not ask pypi.org for the newest version: " + info["error"]}
+    if not info.get("newer"):
+        return {"installed": False, "up_to_date": True, "current": current, "latest": info.get("latest")}
+    latest = info["latest"]
+    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", f"pcmcp=={latest}"]
+    run = run or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=600))
+    try:
+        r = run(cmd)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"installed": False, "error": f"could not run pip: {e}"}
+    tail = "\n".join(((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-8:])
+    if r.returncode != 0:
+        hint = (" This Python is managed by another tool; update with that tool (for example: pipx upgrade pcmcp)."
+                if "externally-managed" in tail else "")
+        return {"installed": False, "error": "pip could not install the update." + hint, "detail": tail}
+    return {"installed": True, "from": current, "to": latest, "restarting": True, "detail": tail}

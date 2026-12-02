@@ -199,7 +199,7 @@ function StartHere({ go }: { go: (v: ProView) => void }) {
   const row = (n: number, title: string, text: string) => <li className={step > n ? 'done' : step === n ? 'now' : ''}><b>{step > n ? '✓' : n + 1}</b><span><strong>{title}</strong><small>{text}</small></span></li>
   return <section className="start-here" data-start-here><span>START HERE</span><h3>See your own real numbers</h3>
     <ol>
-      {row(0, step > 0 ? 'PCMCP is running on this computer' : 'Start PCMCP on this computer', step > 0 ? 'Good, this page can see it.' : 'It is not running yet. Start it in Terminal, then press Check again below.')}
+      {row(0, step > 0 ? 'PCMCP is running on this computer' : 'Start PCMCP on this computer', step > 0 ? 'Good, this page can see it.' : 'It is not running yet. Open the PCMCP app (or use the command shown above), then press Check again.')}
       {row(1, 'Allow this page in', 'Press Pair with PCMCP below. A small window from your own computer asks you to approve it. Tick the box that lets it add connections.')}
       {row(2, 'Add a connection, then read it', 'Open Add Connection, pick a source, choose its metrics, then press "Save choices and read now". A connection only shows LIVE after it has been read once.')}
       {row(3, 'Done', 'LIVE connections show their real values here. Nothing on this page is made up.')}
@@ -217,16 +217,30 @@ function UpdateNotice() {
   const [enabled] = usePersistentState<boolean>('pcmcp-update-check', true)
   const [dismissed, setDismissed] = usePersistentState<string>('pcmcp-update-dismissed', '')
   const [info, setInfo] = useState<{ current: string; latest: string | null; newer: boolean; notes_url?: string | null } | null>(null)
+  const [phase, setPhase] = useState<'idle' | 'working' | 'restarting' | 'failed'>('idle')
+  const [why, setWhy] = useState('')
   useEffect(() => {
     if (!enabled || L.status !== 'paired') return
     let on = true
     L.client.update().then(r => { if (on) setInfo(r) }).catch(() => { /* no answer means no notice, never a made-up one */ })
     return () => { on = false }
   }, [enabled, L.status])  // eslint-disable-line
-  if (!enabled || !info?.newer || !info.latest || dismissed === info.latest) return null
-  return <div className="update-notice" role="status" data-update-notice><span><b>PCMCP {info.latest} is out.</b> You have {info.current}.</span>
+  if (!enabled || !info?.newer || !info.latest || (dismissed === info.latest && phase === 'idle')) return null
+  const go = async () => {
+    setPhase('working'); setWhy('')
+    try {
+      const r = await L.client.applyUpdate()
+      if (!r.installed) { setPhase('failed'); setWhy(r.error || 'The update did not install.'); return }
+      setPhase('restarting')
+      // PCMCP restarts itself with the new version. Wait until it answers with the new version, then reload.
+      for (let i = 0; i < 60; i++) { await new Promise(res => setTimeout(res, 1000)); const h = await L.client.health(); if (h?.pcmcp === r.to) { window.location.reload(); return } }
+      setPhase('failed'); setWhy('The new version installed but PCMCP did not come back. Quit and reopen the PCMCP app.')
+    } catch (e: any) { setPhase('failed'); setWhy(e?.message || 'The update did not install.') }
+  }
+  return <div className="update-notice" role="status" data-update-notice><span><b>PCMCP {info.latest} is out.</b> You have {info.current}.{phase === 'working' ? ' Installing…' : phase === 'restarting' ? ' Installed. Restarting PCMCP…' : ''}{phase === 'failed' ? <><br /><b>Update failed:</b> {why}</> : null}</span>
+    {L.manage && phase !== 'working' && phase !== 'restarting' && <button className="primary-button" data-update-now onClick={go}>{phase === 'failed' ? 'Try again' : 'Update now'}</button>}
     <a href={info.notes_url || '#'} target="_blank" rel="noopener noreferrer">See what's new</a>
-    <button aria-label="Dismiss update notice" onClick={() => setDismissed(info.latest!)}>Dismiss</button></div>
+    {phase === 'idle' && <button aria-label="Dismiss update notice" onClick={() => setDismissed(info.latest!)}>Dismiss</button>}</div>
 }
 
 const sampleOf = (L: ReturnType<typeof useLive>, territory: string, metric: string) => { const c = L.connectionFor(territory); return c ? L.latest.find(r => r.connection === c.id && r.metric === metric) : undefined }

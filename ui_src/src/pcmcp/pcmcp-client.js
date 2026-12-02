@@ -20,7 +20,8 @@ export class PcmcpClient {
 
   // Is a PCMCP server running locally at all? (never throws)
   async available() {
-    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.status === 401 || r.ok; }
+    // Any HTTP answer means a server is there (old PCMCPs answer 401 without a token). Only a network failure means "not running".
+    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.status > 0; }
     catch (_) { return false; }
   }
 
@@ -68,6 +69,8 @@ export class PcmcpClient {
   availableMetrics(id)                { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/metrics`); }
   summary(connection)                 { return this._req("GET", "/v1/summary" + (connection ? `?connection=${encodeURIComponent(connection)}` : "")); }
   update() { return this._req("GET", "/v1/update"); }
+  applyUpdate() { return this._req("POST", "/v1/update/apply", {}); }
+  async health() { try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.ok ? await r.json() : null } catch (_) { return null } }
   history(connection, metric, limit = 100) { return this._req("GET", `/v1/history?connection=${encodeURIComponent(connection)}&metric=${encodeURIComponent(metric)}&limit=${limit}`); }
   changes({ source, limit = 50 } = {}) { return this._req("GET", `/v1/changes?limit=${limit}` + (source ? `&source=${encodeURIComponent(source)}` : "")); }
   sources()                           { return this._req("GET", "/v1/sources"); }

@@ -33,6 +33,8 @@ export class PcmcpClient {
   addRule(spec: Record<string, unknown>): Promise<unknown>;
   removeRule(id: string): Promise<unknown>;
   enterKey(id: string): Promise<string>;
+  applyUpdate(): Promise<{ installed: boolean; up_to_date?: boolean; to?: string; error?: string; detail?: string }>;
+  health(): Promise<{ ok: boolean; pcmcp?: string; manage?: boolean } | null>;
   update(): Promise<{ current: string; latest: string | null; newer: boolean; checked_at?: string; notes_url?: string | null; error?: string }>;
 }
 export function statusTag(c: Connection): "pending" | "ok" | "partial" | "skipped" | "error" | "paused" | "unknown";

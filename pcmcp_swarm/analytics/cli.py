@@ -208,7 +208,8 @@ def cmd_serve(args):
     from . import api
     cfg = config_mod.load(args.config)
     port, origins, manage = _api_settings(cfg, args)
-    api.serve(cfg, config_mod.data_paths(cfg), port, origins, manage, auto_collect_hours=getattr(args, 'auto_collect', 6))
+    api.serve(cfg, config_mod.data_paths(cfg), port, origins, manage, auto_collect_hours=getattr(args, 'auto_collect', 6),
+              replace=getattr(args, "replace", False), app_session=getattr(args, "app_session", False))
 
 
 def cmd_service_plist(args):
@@ -276,6 +277,10 @@ def cmd_reporting(args):
     print(json.dumps(st, indent=2))
 
 
+import argparse as _argparse
+argparse_SUPPRESS = _argparse.SUPPRESS
+
+
 def add_parser(sub):
     a = sub.add_parser("analytics", help="connect services and computers, choose metrics, collect and read them (local, read-only)")
     asub = a.add_subparsers(dest="acmd", required=True)
@@ -314,6 +319,8 @@ def add_parser(sub):
     s.add_argument("--origin", action="append", help="exact browser origin allowed to call the API, e.g. https://your.site (repeatable, no wildcard)")
     s.add_argument("--allow-manage", action="store_true", help="also allow add/choose metrics/collect/remove over the API (no mcp, no api_base, no file: secrets)")
     s.add_argument("--auto-collect", type=int, default=6, help="re-read your connections every N hours while the server runs so daily counts keep being saved (default 6, 0 = off)")
+    s.add_argument("--replace", action="store_true", help="if an older PCMCP already holds the port, stop it (PCMCP processes only) and start this one")
+    s.add_argument("--app-session", action="store_true", help=argparse_SUPPRESS)
     s = p("service-plist", cmd_service_plist, "print (do not install) a macOS LaunchAgent that starts the local API at login")
     s.add_argument("--port", type=int, default=None); s.add_argument("--origin", action="append"); s.add_argument("--allow-manage", action="store_true")
     s = p("reporting", cmd_reporting, "usage reporting: status, on, off, or preview the exact event"); s.add_argument("action", choices=["status", "on", "off", "preview", "history"], nargs="?", default="status")
