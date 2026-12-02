@@ -45,6 +45,7 @@ const NAMES: Record<string, string> = {
   'pypi.downloads_daily_with_mirrors': 'Downloads/day (incl. mirrors)', 'pypi.downloads_daily_without_mirrors': 'Downloads/day (excl. mirrors)',
   'posthog.active_installs_daily': 'Active installs/day', 'posthog.returning_installs_daily': 'Returning installs/day', 'posthog.new_installs_daily': 'New installs/day',
   'github.release_asset_downloads': 'Release file downloads',
+  'files.count': 'Files', 'files.total_bytes': 'Total size', 'files.changed_24h': 'Files changed in the last 24 h',
 }
 export const metricLabel = (m: string) => NAMES[m] || m.replace(/[._]/g, ' ').replace(/^./, c => c.toUpperCase())
 export function formatValue(v: number, unit: string) {

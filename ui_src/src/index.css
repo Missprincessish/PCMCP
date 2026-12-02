@@ -338,3 +338,9 @@ button { transition: .2s ease; }
 .add-folder .err { grid-column:1/-1; color:#ffb3ad; font-size:11px; }
 
 .folder-card .connection-actions select { flex:1; height:28px; background:#171c18; border:1px solid #303832; color:#a8b2aa; font-size:10px; border-radius:0; }
+
+.report-view { display:grid; gap:10px; } .report-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.report-section { padding:10px 12px; background:#0b100c; border:1px solid #28312a; border-radius:5px; } .report-section h3 { margin:0 0 6px; font-size:14px; }
+.report-source { margin:8px 0; } .report-source small { color:#7f8a83; font-size:10px; }
+.report-source table { width:100%; border-collapse:collapse; margin-top:6px; font-size:11px; } .report-source th, .report-source td { text-align:left; padding:4px 6px; border-bottom:1px solid #222a24; } .report-source th { color:#7f8a83; font-weight:600; }
+.app-modal.wide { width:min(900px,92vw); }

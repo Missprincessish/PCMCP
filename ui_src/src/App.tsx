@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { LIVE_MAP, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
 import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
+import { ReportBuilder } from './pcmcp/report'
 import { RealQuestBoard, RealQuestJournal, RealBossBattles, RealGameFeed, RealGameConnections, RealCompanions, RealAchievements, RealTrophyVault, RealTerritoryDetail, RealCharacter, RealGameSetup } from './pcmcp/game-real'
 
 type Mode = 'professional' | 'sidequest'
@@ -49,6 +50,8 @@ function usePersistentState<T>(key: string, initial: T) {
 }
 
 function downloadDemoFile(name: string, data: unknown) {
+  const w = (window as any).webkit?.messageHandlers?.pcmcp
+  if (w) { w.postMessage({ cmd: 'save', name, data: typeof data === 'string' ? data : JSON.stringify(data, null, 2) }); return }   // PCMCP app: native Save dialog
   const blob = new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
@@ -359,7 +362,7 @@ function Overview({ range, expandedWidget, setExpandedWidget, hiddenWidgets, set
     ['Goals achieved', '—', 'no goals set', 'EMPTY', '#ffe46b'],
   ]
   const visible = (id: string) => !hiddenWidgets.includes(id)
-  const report = () => openModal({ live: true, eyebrow: 'REPORT BUILDER · YOUR REAL DATA', title: 'Generate ecosystem report', content: <ReportBuilder range={range} notify={notify} /> })
+  const report = () => openModal({ live: true, wide: true, eyebrow: 'REPORT · YOUR REAL DATA', title: 'Your PCMCP report', content: <ReportBuilder range={range} notify={notify} /> })
   return (
     <div className="dashboard-page">
       <div className="page-heading"><div><span>MISSION CONTROL / OVERVIEW · REAL DATA ONLY</span><h1>Good morning.</h1><p>Only real readings from your own PCMCP are shown. Anything empty says what to connect.</p></div><div className="heading-actions"><button className={`secondary-button ${customizing?'active-control':''}`} onClick={()=>setCustomizing(!customizing)}><Icon name="grid" size={15} /> {customizing?'Done customizing':'Customize'}</button><button className="primary-button" onClick={report}>Generate report</button></div></div>
@@ -581,22 +584,6 @@ function ProfileMenu({openModal,close,connectionCount}:{openModal:(m:ModalState)
   return <div className="floating-menu profile-menu"><header><div className="avatar small" style={{fontSize:9}}>YOU</div><div><b>This computer</b><span>{L.status==='paired'?'Paired with your PCMCP':'Not paired yet'}</span></div></header>
     <button onClick={()=>{openModal({live:true,eyebrow:'YOUR PCMCP',title:'Connection details',content:<EvidenceDetail source="PCMCP on this computer" metric="Connections set up" value={L.status==='paired'?String(L.connections.length):'not paired'} recommendation={L.status==='paired'?(L.manage?'This page can look and add, change and remove connections. Nothing leaves this computer.':'This page can only look. Use Allow adding connections to add one.'):'Press Pair with PCMCP on the Overview page.'}/>});close()}}><Icon name="grid" size={14}/> Connection details</button>
     <button disabled={L.status!=='paired'} onClick={()=>{L.unpair();close()}}><Icon name="lock" size={14}/> Unpair this page</button></div>
-}
-
-function ReportBuilder({range,notify}:{range:string;notify:(s:string)=>void}) {
-  const L=useLive()
-  const [sections,setSections]=useState(['health','resources','growth','goals'])
-  const toggle=(id:string)=>setSections(sections.includes(id)?sections.filter(x=>x!==id):[...sections,id])
-  const generate=()=>{
-    if(L.status!=='paired'){notify('Allow this page into PCMCP first. The report only contains real readings.');return}
-    const empty=(why:string)=>({available:false,reason:why})
-    const mine=(ids:string[])=>L.connections.filter(c=>ids.includes(c.type)).map(c=>({label:c.label,type:c.type,enabled:c.enabled,last_collected:c.last_collected,values:L.latest.filter(r=>r.connection===c.id&&c.metrics.includes(r.metric)).map(r=>({metric:r.metric,value:r.value,unit:r.unit,read_at:r.ts}))}))
-    const body:Record<string,unknown>={health:mine(['local']).length?{sources:mine(['local'])}:empty('System Health is not connected'),resources:mine(['local','files']).length?{sources:mine(['local','files'])}:empty('System Health and Files are not connected'),growth:mine(['youtube','github','pypi']).length?{sources:mine(['youtube','github','pypi'])}:empty('YouTube, GitHub and Development are not connected'),goals:empty('PCMCP has no goal setting yet')}
-    const out:Record<string,unknown>={};for(const s of sections)out[s]=body[s]
-    downloadDemoFile('pcmcp-ecosystem-report.json',{title:'PCMCP Ecosystem Report',range,generated:new Date().toISOString(),source:'your own PCMCP, read now',sections:out})
-    notify('Report downloaded. It only contains real readings; empty sections say why.')
-  }
-  return <div className="report-builder"><p>Select the evidence sections to include. The downloaded JSON report is built from your real readings only; a section with nothing to show says so.</p>{[['health','Health summary'],['resources','Resource consumption'],['growth','Growth and engagement'],['goals','Goal progress']].map(([id,label])=><button className={sections.includes(id)?'selected':''} key={id} onClick={()=>toggle(id)}><i>{sections.includes(id)?'✓':''}</i><span>{label}</span></button>)}<button className="primary-button" disabled={!sections.length} onClick={generate}>Generate and download report</button></div>
 }
 
 function WidgetLibrary({hidden,add}:{hidden:string[];add:(id:string)=>void}) {
