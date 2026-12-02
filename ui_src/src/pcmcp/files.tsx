@@ -70,7 +70,7 @@ function AddFolder({ tabs, defaultTab, notify, done }: { tabs: string[]; default
       const c = await L.client.addConnection({ type: 'files', label, params: { folder: path, ...(proj ? { project: proj } : {}) } })
       const r = await L.client.collect(c.id); await L.refresh()
       const res = r.results[0]
-      notify(res?.status === 'ok' ? `${label}: watching. ${res.samples} items read.` : `${label}: ${res?.status}. ${res?.detail || ''}`)
+      notify(res?.status === 'ok' ? `${label}: watching.` : `${label}: ${res?.status}. ${res?.detail || ''}`)
       setName(''); setPath(''); done()
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }

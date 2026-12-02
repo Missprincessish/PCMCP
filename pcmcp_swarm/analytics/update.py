@@ -34,7 +34,9 @@ def check(current: str, now=time.time) -> dict:
             latest, at = hit[1], hit[2]
         else:
             try:
-                data = _fetch(PYPI_URL, timeout=8)
+                import os
+                # PCMCP_UPDATE_URL: test hook (https or loopback only, enforced by the fetch helper)
+                data = _fetch(os.environ.get("PCMCP_UPDATE_URL") or PYPI_URL, timeout=8)
                 latest = str(((data or {}).get("info") or {}).get("version") or "")
             except ConnectorError as e:
                 return {"current": current, "latest": None, "newer": False, "error": str(e)}
