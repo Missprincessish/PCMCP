@@ -19,7 +19,7 @@ class Paths(unittest.TestCase):
         want = os.path.abspath(str(self.d))
         home = str(Path.home())
         for raw in (str(self.d), f'"{self.d}"', f"'{self.d}'", f"  {self.d}/  ", str(self.d).replace(" ", "\\ "),
-                    "file://" + str(self.d).replace(" ", "%20"), f"“{self.d}”"):
+                    "file://" + str(self.d).replace(" ", "%20"), f"“{self.d}”", f"‘{self.d}/'", f"'{self.d}’"):
             self.assertEqual(normalize_folder(raw), want, raw)
         self.assertEqual(normalize_folder("~"), home)
         self.assertEqual(normalize_folder("~/Documents/"), os.path.join(home, "Documents"))

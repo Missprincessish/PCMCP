@@ -31,9 +31,8 @@ M_COUNT, M_BYTES, M_RECENT = "files.count", "files.total_bytes", "files.changed_
 def normalize_folder(raw) -> str:
     """'~/My Folder/', '"/Users/me/My Folder"', '/Users/me/My\\ Folder', 'file:///Users/me/My%20Folder' -> absolute path."""
     s = str(raw or "").strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"“”‘’":
-        s = s[1:-1].strip()
-    s = s.strip("“”‘’").strip()
+    # quotes around the path, straight or "smart" (macOS often turns a typed ' into ‘ or ’), in any mix
+    s = s.strip().strip("'\"“”‘’`").strip()
     if s.lower().startswith("file://"):
         s = unquote(urlparse(s).path)
     if "\\" in s and os.sep == "/":
