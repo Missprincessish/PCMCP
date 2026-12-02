@@ -167,6 +167,11 @@ class Server(ThreadingHTTPServer):
                 if self.app_token:
                     env["PCMCP_APP_SESSION"] = self.app_token
                 # always re-enter as a module: under `python -m` sys.argv[0] is the __main__.py path, which can't run alone
+                # The working folder must not be able to shadow PCMCP's code: run from the folder that holds the installed
+                # package (so `-m pcmcp_swarm` finds exactly the newly installed copy) and, on Python 3.11+, keep the
+                # working folder off sys.path entirely.
+                env["PYTHONSAFEPATH"] = "1"
+                os.chdir(str(Path(__file__).resolve().parents[2]))
                 os.execve(sys.executable, [sys.executable, "-m", "pcmcp_swarm"] + sys.argv[1:], env)
         threading.Thread(target=go, daemon=True).start()
 
