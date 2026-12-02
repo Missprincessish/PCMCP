@@ -644,12 +644,23 @@ def route(srv, method, path, q, body, auth=None):
                 html = (body or {}).get("html")
                 if not isinstance(html, str) or not html.startswith("<!doctype html>") or len(html) > 60000:
                     raise ApiError(400, "html must be a report page (<!doctype html>, under 60 KB)")
+                low = html.lower()
+                if re.search(r"<\s*(script|iframe|object|embed|link|img|form|base)\b|http-equiv|\son[a-z]+\s*=|javascript:|src\s*=|href\s*=", low):
+                    raise ApiError(400, "a report page may only contain text, tables and inline styles")
                 import datetime as _dt
                 folder = Path((srv.cfg.get("analytics") or {}).get("reports_dir") or (Path.home() / "Documents" / "PCMCP Reports")).expanduser()
                 folder.mkdir(parents=True, exist_ok=True)
-                f = folder / f"pcmcp-report-{_dt.date.today().isoformat()}.html"
-                f.write_text(html, encoding="utf-8")
-                return 200, {"saved": str(f)}
+                import os as _os
+                for n in range(1, 100):          # never overwrite, never follow a symlink
+                    f = folder / (f"pcmcp-report-{_dt.date.today().isoformat()}" + (f"-{n}" if n > 1 else "") + ".html")
+                    try:
+                        fd = _os.open(str(f), _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL | getattr(_os, "O_NOFOLLOW", 0), 0o644)
+                    except FileExistsError:
+                        continue
+                    with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(html)
+                    return 200, {"saved": str(f)}
+                raise ApiError(409, "too many reports saved today")
             if parts == ["update", "apply"]:
                 from . import update
                 r = update.apply(_version())

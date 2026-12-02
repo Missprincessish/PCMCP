@@ -156,3 +156,19 @@ class OneClickUpdate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WeeklyReportSave(unittest.TestCase):
+    def test_saves_plain_report_never_overwrites_refuses_scripts(self):
+        tmp = Path(tempfile.mkdtemp())
+        cfg = config_mod.defaults(tmp); cfg.setdefault("analytics", {})["reports_dir"] = str(tmp / "reports")
+        paths = config_mod.data_paths(cfg); paths["analytics"].mkdir(parents=True, exist_ok=True)
+        srv = api.Server(cfg, paths, 0, (), True)
+        ok = "<!doctype html><meta charset=utf-8><title>r</title><style>b{}</style><h1>PCMCP Report</h1><table><tr><td>1</td></tr></table>"
+        a = api.route(srv, "POST", "/v1/reports/save", {}, {"html": ok}, {"manage": True})[1]["saved"]
+        b = api.route(srv, "POST", "/v1/reports/save", {}, {"html": ok}, {"manage": True})[1]["saved"]
+        self.assertNotEqual(a, b); self.assertTrue(Path(a).exists() and Path(b).exists())
+        for bad in ("<script>alert(1)</script>", "<img src=x onerror=1>", "<a href='javascript:x'>"):
+            with self.assertRaises(api.ApiError):
+                api.route(srv, "POST", "/v1/reports/save", {}, {"html": "<!doctype html>" + bad}, {"manage": True})
+        srv.server_close()
