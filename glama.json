@@ -1,7 +1,7 @@
 {
   "$schema": "https://glama.ai/mcp/schemas/server.json",
   "name": "PCMCP",
-  "description": "PCMCP: file bots for your Mac, with an MCP server that has no third-party runtime dependencies. By default a client can look, plan and dry-run. Approving, real execution and screenshots stay off until the owner turns them on.",
+  "description": "PCMCP: file bots for your Mac, with an MCP server that has no third-party runtime dependencies, plus a local analytics dashboard app. By default a client can look, plan and dry-run. Approving, real execution and screenshots stay off until the owner turns them on.",
   "repository_url": "https://github.com/Missprincessish/PCMCP",
   "homepage_url": "https://synomize.io",
   "installations": [

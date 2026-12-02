@@ -56,7 +56,7 @@ export function QuestCard({ q, accepted, onAccept }: { q: any; accepted: boolean
     <footer><span>XP reward: {q.reward_xp == null ? 'not set' : q.reward_xp}</span><button disabled={accepted || q.completed} onClick={() => onAccept(q.id)}>{q.completed ? 'DONE' : accepted ? 'WATCHING' : 'ACCEPT QUEST'}</button></footer></article>
 }
 
-export function RealQuestBoard({ accepted, onAccept }: { accepted: string[]; onAccept: (id: string) => void }) {
+export function RealQuestBoard({ accepted, onAccept }: { accepted: string[]; onAccept: (id: string) => void; onTerritory?: (id: any) => void }) {
   const { g } = useRealGame()
   const quests = g?.quests || []
   return <aside className="quest-board"><header><div><small>MISSIONS FROM REAL ANALYTICS</small><h2>Quest Board</h2></div><span>{quests.filter((q: any) => !q.completed).length} AVAILABLE</span></header>
