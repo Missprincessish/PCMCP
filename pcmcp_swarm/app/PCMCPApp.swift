@@ -80,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func ensureServer() {
         guard let sf = sessionFile() else { return fatalOnMain("Could not run PCMCP with \(launch.python).\nIf you moved or deleted that Python, reinstall PCMCP and run: pcmcp app") }
         // 1. An app-started PCMCP is already running (e.g. this app was relaunched): reuse it.
-        if let h = health(), h["api"] as? String == "pcmcp.analytics", let s = readSession(sf), kill(s.pid, 0) == 0 {
+        if let h = health(), h["api"] as? String == "pcmcp.analytics", let s = readSession(sf), kill(s.pid, 0) == 0, portOwner() == s.pid {
             token = s.token; return DispatchQueue.main.async { self.load() }
         }
         // 2. Start ours. --replace stops an older PCMCP on the port (PCMCP processes only, never anything else).
@@ -100,6 +100,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
         fatalOnMain("PCMCP did not start.\n\n" + String(text.suffix(1500)))
+    }
+
+    /// PID listening on our port (lsof). The saved token is only used if the server holding the port is the one that wrote it.
+    func portOwner() -> Int32? {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        p.arguments = ["-nP", "-iTCP:\(launch.port)", "-sTCP:LISTEN", "-t"]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
+        do { try p.run() } catch { return nil }
+        let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return (String(data: d, encoding: .utf8) ?? "").split(separator: "\n").first.flatMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
     }
 
     // MARK: window
@@ -171,7 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc func openDash() { showWindow() }
     @objc func reload() { if token.isEmpty { DispatchQueue.global().async { self.ensureServer() } } else { load() } }
-    @objc func openBrowser() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(launch.port)/#pcmcp-session=\(token)&manage=1")!) }
+    // The browser gets the plain address and pairs with the normal Allow button: the app's own token never leaves the app.
+    @objc func openBrowser() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(launch.port)/")!) }
     @objc func showLog() { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/PCMCP/server.log")) }
     @objc func quit() { NSApp.terminate(nil) }
 
@@ -186,7 +197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: page bridge (folder/file picker, save, notifications, open)
     func userContentController(_ c: WKUserContentController, didReceive msg: WKScriptMessage) {
-        guard let b = msg.body as? [String: Any], let cmd = b["cmd"] as? String else { return }
+        // Only our own dashboard page (main frame, http://127.0.0.1:<port>) may use the bridge.
+        let o = msg.frameInfo.securityOrigin
+        guard msg.frameInfo.isMainFrame, o.protocol == "http", o.host == "127.0.0.1", o.port == launch.port,
+              let b = msg.body as? [String: Any], let cmd = b["cmd"] as? String else { return }
         switch cmd {
         case "pickFolder", "pickFile":
             let panel = NSOpenPanel(); panel.canChooseDirectories = cmd == "pickFolder"; panel.canChooseFiles = cmd == "pickFile"; panel.allowsMultipleSelection = false
@@ -200,8 +214,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let panel = NSSavePanel(); panel.nameFieldStringValue = (b["name"] as? String) ?? "pcmcp.txt"
             panel.beginSheetModal(for: window) { r in if r == .OK, let u = panel.url { try? ((b["data"] as? String) ?? "").write(to: u, atomically: true, encoding: .utf8) } }
         case "openHTML":
-            let u = FileManager.default.temporaryDirectory.appendingPathComponent("pcmcp-report.html")
-            try? ((b["html"] as? String) ?? "").write(to: u, atomically: true, encoding: .utf8); NSWorkspace.shared.open(u)
+            // private folder only this user can read, random name; the page is the report the dashboard built (values escaped)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcmcp-" + UUID().uuidString)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let u = dir.appendingPathComponent("PCMCP report.html")
+            if let h = b["html"] as? String, h.count < 200_000, !h.lowercased().contains("<script") {
+                try? h.write(to: u, atomically: true, encoding: .utf8); NSWorkspace.shared.open(u)
+            }
         case "notify":
             let n = UNMutableNotificationContent(); n.title = (b["title"] as? String) ?? "PCMCP"; n.body = (b["body"] as? String) ?? ""
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
@@ -211,13 +230,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func js(_ s: String) -> String { (try? String(data: JSONSerialization.data(withJSONObject: [s]), encoding: .utf8)).map { String($0.dropFirst().dropLast()) } ?? "\"\"" }
 
     // Links that open a new window (release notes, help pages) go to the default browser.
+    func isOurs(_ u: URL) -> Bool { u.scheme == "http" && u.host == "127.0.0.1" && u.port == launch.port }
+    func handOff(_ u: URL) { if u.scheme == "https" || u.scheme == "http" { NSWorkspace.shared.open(u) } }   // nothing else (no file:, no custom schemes)
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-        if let u = a.request.url, u.scheme == "https" || u.host == "127.0.0.1" { NSWorkspace.shared.open(u) }
+        if let u = a.request.url, !isOurs(u) { handOff(u) }
         return nil
     }
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler h: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let u = a.request.url, a.navigationType == .linkActivated, u.host != "127.0.0.1" { NSWorkspace.shared.open(u); return h(.cancel) }
-        h(.allow)
+        guard let u = a.request.url else { return h(.cancel) }
+        if isOurs(u) || u.absoluteString == "about:blank" || (a.targetFrame?.isMainFrame == false && u.scheme == "about") { return h(.allow) }
+        if a.targetFrame?.isMainFrame ?? true { handOff(u); return h(.cancel) }
+        h(.cancel)
     }
     func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler: @escaping () -> Void) {
         let a = NSAlert(); a.messageText = m; a.runModal(); completionHandler()
