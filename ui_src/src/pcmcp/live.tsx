@@ -2,6 +2,7 @@
 // with its demo data when PCMCP is not running, not paired, or a territory has no real connection.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { PcmcpClient, statusTag } from './pcmcp-client.js'
+import { systemNotify } from './prefs'
 import type { Connection, MetricInfo } from './pcmcp-client.js'
 
 // Served by `pcmcp analytics serve` (any port): use the page's own origin. Vite dev server (5173) or an explicit env keeps the old default.
@@ -99,6 +100,13 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       const [c, s, ch, pv, tt, nt, rl, gm] = await Promise.all([client.connections(), client.summary() as Promise<any>, client.changes({ limit: 20 }), client.privacy(), client.downloadsTotal(), client.notifications(20), client.rules(), client.game()])
       setTotals(tt.totals || []); setConnections(c.connections); setLatest(s.latest || []); setChanges(ch.changes); setPrivacy(pv); setManage(client.manage); setStatus('paired'); setErrorText('')
       setNotifications(nt.notifications || []); setRules(rl.rules || []); setGame(gm || null)
+      // Critical signals: tell the owner once about each NEW alert (ids remembered on this computer).
+      try {
+        const seen: string[] = JSON.parse(localStorage.getItem('pcmcp-notified') || 'null') ?? null
+        const ids = (nt.notifications || []).map((n: any) => n.id)
+        if (seen === null) localStorage.setItem('pcmcp-notified', JSON.stringify(ids))   // first run: don't replay history
+        else { const fresh = (nt.notifications || []).filter((n: any) => !seen.includes(n.id)); fresh.slice(0, 3).forEach((n: any) => systemNotify('PCMCP: ' + n.title, String(n.detail || ''))); if (fresh.length) localStorage.setItem('pcmcp-notified', JSON.stringify([...seen, ...fresh.map((n: any) => n.id)].slice(-500))) }
+      } catch { /* storage unavailable */ }
       const tk: Record<string, number> = {}
       await Promise.all((c.connections as Connection[]).filter(x => x.type === 'files').map(async x => { try { tk[x.id] = (await client.states(x.id)).tracked } catch { /* keep unknown */ } }))
       setTracked(tk)

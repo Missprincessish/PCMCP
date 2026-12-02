@@ -350,3 +350,5 @@ button { transition: .2s ease; }
 .funnel-steps { display:flex; align-items:stretch; gap:8px; } .funnel-steps>i { align-self:center; font-style:normal; color:#5c8a58; font-size:18px; }
 .funnel-steps>div { flex:1; padding:10px; background:#0b100c; border:1px solid #222a24; border-radius:5px; display:grid; gap:3px; } .funnel-steps span { font-size:10px; color:#9aa59d; } .funnel-steps strong { font-size:22px; } .funnel-steps small { font-size:10px; color:#7f8a83; }
 .sources-page .connection-card header { align-items:center; gap:8px; } .sources-page .connection-card a { color:#8cff66; }
+
+.app.no-anim *, .app.no-anim *::before, .app.no-anim *::after { animation:none !important; transition:none !important; }

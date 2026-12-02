@@ -96,6 +96,9 @@ class CsvImport(Connector):
             raise ConnectorError("type or paste the path of the .csv file, for example ~/Downloads/campaign-report.csv")
         if not os.path.isfile(p):
             raise ConnectorError(f"{p} is not a file. Export the report as CSV first, then paste its path")
+        if not p.lower().endswith((".csv", ".tsv")):
+            # only spreadsheet exports: a paired page can never point this at other files (keys, documents...)
+            raise ConnectorError("only .csv or .tsv files can be imported. Export the report as CSV")
         params["file"] = p
         k = params.setdefault("kind", "other")
         if k not in KINDS:
@@ -120,6 +123,8 @@ class CsvImport(Connector):
         return [m["name"] for m in self.metrics(conn)]       # every number column; the owner can untick some
 
     def collect(self, conn, selected, ctx):
+        if not str(conn["params"]["file"]).lower().endswith((".csv", ".tsv")):
+            raise ConnectorError("only .csv or .tsv files can be imported")
         head, rows = read_table(conn["params"]["file"])
         di = next(i for i, c in enumerate(head) if _DATE_COL.match(c))
         cols = {("csv." + slug(c)): i for i, c in enumerate(head) if i != di and c}

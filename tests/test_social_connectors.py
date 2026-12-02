@@ -152,6 +152,11 @@ class Csv(Base):
         self.assertEqual([P("$1,234.50"), P("12%"), P("3.4K"), P("(5.00)"), P("--"), P("€9,00 EUR".replace(",", "."))], [1234.5, 12, 3400, -5, None, 9.0])
         self.assertEqual([D("2026-11-30"), D("11/30/2026"), D("Nov 30, 2026"), D("2026-11-30 - 2026-12-06"), D("Total")], ["2026-11-30"] * 4 + [None])
 
+    def test_only_csv_files(self):
+        f = self.tmp / "secrets.json"; f.write_text("Day,Cost\n2026-11-30,1\n")
+        with self.assertRaisesRegex(ConnectorError, "only .csv or .tsv"):
+            self.eng.add("csv", "x", {"file": str(f)})
+
     def test_no_date_column_is_explained(self):
         f = self.tmp / "x.csv"; f.write_text("a,b\n1,2\n")
         with self.assertRaisesRegex(ConnectorError, "no date column"):

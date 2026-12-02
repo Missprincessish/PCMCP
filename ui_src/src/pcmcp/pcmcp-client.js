@@ -69,6 +69,7 @@ export class PcmcpClient {
   availableMetrics(id)                { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/metrics`); }
   summary(connection)                 { return this._req("GET", "/v1/summary" + (connection ? `?connection=${encodeURIComponent(connection)}` : "")); }
   update() { return this._req("GET", "/v1/update"); }
+  saveReport(html) { return this._req("POST", "/v1/reports/save", { html }); }
   applyUpdate() { return this._req("POST", "/v1/update/apply", {}); }
   async health() { try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.ok ? await r.json() : null } catch (_) { return null } }
   history(connection, metric, limit = 100) { return this._req("GET", `/v1/history?connection=${encodeURIComponent(connection)}&metric=${encodeURIComponent(metric)}&limit=${limit}`); }

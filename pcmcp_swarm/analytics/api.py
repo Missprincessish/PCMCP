@@ -638,6 +638,18 @@ def route(srv, method, path, q, body, auth=None):
                     raise ApiError(400, "enabled must be true or false")
                 with _LOCK:
                     return 200, _public_connection(eng.set_enabled(parts[1], en))
+            if parts == ["reports", "save"]:
+                # Weekly report: the page sends the report it built; PCMCP saves it as ONE html file in a fixed folder
+                # (~/Documents/PCMCP Reports) under a name it chooses itself. Nothing else is written.
+                html = (body or {}).get("html")
+                if not isinstance(html, str) or not html.startswith("<!doctype html>") or len(html) > 60000:
+                    raise ApiError(400, "html must be a report page (<!doctype html>, under 60 KB)")
+                import datetime as _dt
+                folder = Path((srv.cfg.get("analytics") or {}).get("reports_dir") or (Path.home() / "Documents" / "PCMCP Reports")).expanduser()
+                folder.mkdir(parents=True, exist_ok=True)
+                f = folder / f"pcmcp-report-{_dt.date.today().isoformat()}.html"
+                f.write_text(html, encoding="utf-8")
+                return 200, {"saved": str(f)}
             if parts == ["update", "apply"]:
                 from . import update
                 r = update.apply(_version())
