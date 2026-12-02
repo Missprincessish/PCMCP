@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.0 - 2026-12-02
+PCMCP is now an app you click to open. Your dashboard updates itself with one button.
+- **PCMCP app (macOS).** Run `pcmcp app` once. It puts PCMCP in your Applications folder; after that you open it like any app (Launchpad, Spotlight, Dock). It starts PCMCP for you, opens the dashboard in its own window, and stays in the menu bar when you close the window so counting continues. Quit from the menu-bar icon. Optional "Start PCMCP when I log in". No Terminal, no commands to remember.
+- **One-click update.** When a new version is on PyPI, the dashboard shows "Update now". It installs the new version into the same Python and restarts PCMCP; the window reloads on the new version.
+- **Running or not, told correctly.** The dashboard works at both 127.0.0.1 and localhost, tells "not running" apart from "running but answered with an error" (and shows that error), and shows a start command that works from any Terminal (full Python path) with a Copy button.
+- **Busy port.** If port 8765 is taken, PCMCP says which program holds it. If it is an older PCMCP, `--replace` stops that one (PCMCP processes only) and starts the new one.
+- **Files & Storage.** Watch as many folders as you like, each its own card with a name you choose, grouped in project tabs. Paths may use ~, quotes, spaces, Terminal drag-and-drop escapes or file:// links. Every read stores file count, total size and files changed in the last 24 hours; very large folders keep those totals. When a folder can't be read, the card says why (missing, a file, no permission, macOS privacy block).
+- **Status you can see at a glance.** Tracking (solid green), Not connected (amber dashed), No connector yet (grey striped), Can't read (red), Paused, Not read yet.
+- **Generate report** now shows the report in the page. Download (HTML or JSON) and Print are optional.
+- **Install counting works.** The owner-side PostHog reader counts installs that report (first report and active days), returning installs, new installs, and installs ever, and excludes test installs (proof-script IDs and copies installed from a local file or source folder). Works with project-scoped keys (`project_id: "@current"`).
+- **AI Agents page:** reads deja-vu (MIT, https://github.com/vshulcz/deja-vu) if you have it installed: sessions and messages per agent and per project, counted on your computer. PCMCP doesn't include deja-vu's code.
+- **Advertising page:** Facebook & Instagram ads (Meta Ads), Instagram and TikTok accounts with your own keys, and any other ad platform (Google Ads, TikTok Ads, LinkedIn...) through a CSV export. **Business page:** Stripe sales (restricted read-only key) and any sales platform's CSV export, plus a downloads → installs → returning funnel. These four account connectors were tested against recorded responses, not against live accounts yet.
+- **Every option is real.** Animations, sounds, the humour line, Mac notifications for new alerts, and a weekly report saved to Documents/PCMCP Reports all do what they say. Fake toggles and fake notification entries are gone. Custom MCP servers: the page gives you the exact Terminal command (they start programs, so they are never added from a web page).
+- Service errors now show the service's own reason (for example "Invalid OAuth access token").
+- Needs Python 3.9 or newer. The app needs macOS 12 or newer.
+
 ## 1.4.1 - 2026-12-01
 Dashboard now shows only your real data. Nothing invented.
 - The made-up demo numbers are gone from every page. Where there is nothing real to show, the page says what to connect. All pages and features stay: Overview with Customize and Generate report, Signal Center, Custom Dashboards, and the System Health, Files, Development, AI Agents, YouTube, Google Ads, GitHub and Business Analytics pages.

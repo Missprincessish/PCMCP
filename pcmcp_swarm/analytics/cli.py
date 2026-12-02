@@ -212,6 +212,13 @@ def cmd_serve(args):
               replace=getattr(args, "replace", False), app_session=getattr(args, "app_session", False))
 
 
+def cmd_app_info(args):
+    """For the PCMCP app: where this PCMCP keeps the app session file. Paths only, no secrets."""
+    cfg = config_mod.load(args.config)
+    p = config_mod.data_paths(cfg)
+    print(json.dumps({"session_file": str(p["analytics"] / "app-session.json"), "data_dir": str(p["analytics"])}))
+
+
 def cmd_service_plist(args):
     """PRINT (never install) a macOS LaunchAgent so the local API starts at login with no Terminal window."""
     import plistlib
@@ -321,6 +328,7 @@ def add_parser(sub):
     s.add_argument("--auto-collect", type=int, default=6, help="re-read your connections every N hours while the server runs so daily counts keep being saved (default 6, 0 = off)")
     s.add_argument("--replace", action="store_true", help="if an older PCMCP already holds the port, stop it (PCMCP processes only) and start this one")
     s.add_argument("--app-session", action="store_true", help=argparse_SUPPRESS)
+    p("app-info", cmd_app_info, argparse_SUPPRESS)
     s = p("service-plist", cmd_service_plist, "print (do not install) a macOS LaunchAgent that starts the local API at login")
     s.add_argument("--port", type=int, default=None); s.add_argument("--origin", action="append"); s.add_argument("--allow-manage", action="store_true")
     s = p("reporting", cmd_reporting, "usage reporting: status, on, off, or preview the exact event"); s.add_argument("action", choices=["status", "on", "off", "preview", "history"], nargs="?", default="status")

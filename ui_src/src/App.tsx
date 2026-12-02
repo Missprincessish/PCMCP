@@ -4,7 +4,7 @@ import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
 import { ReportBuilder } from './pcmcp/report'
 import { SourcesPage } from './pcmcp/sources'
 import { usePref, P, blip, quip, greeting } from './pcmcp/prefs'
-import { buildReport, reportHtml } from './pcmcp/report'
+import { buildReport } from './pcmcp/report'
 import { RealQuestBoard, RealQuestJournal, RealBossBattles, RealGameFeed, RealGameConnections, RealCompanions, RealAchievements, RealTrophyVault, RealTerritoryDetail, RealCharacter, RealGameSetup } from './pcmcp/game-real'
 
 type Mode = 'professional' | 'sidequest'
@@ -230,7 +230,7 @@ function WeeklyReport({ notify }: { notify: (s: string) => void }) {
     if (!on || L.status !== 'paired' || !L.manage || !L.connections.length) return
     if (last && Date.now() - Date.parse(last) < 7 * 86400000) return
     const t = window.setTimeout(async () => {
-      try { const r = await L.client.saveReport(reportHtml(buildReport(L, '7 days', ['health', 'files', 'growth', 'installs', 'ads', 'business', 'agents']))); setLast(new Date().toISOString()); notify(`Weekly report saved: ${r.saved}`) }
+      try { const r = await L.client.saveReport((buildReport(L, '7 days', ['health', 'files', 'growth', 'installs', 'ads', 'business', 'agents']))); setLast(new Date().toISOString()); notify(`Weekly report saved: ${r.saved}`) }
       catch (e: any) { notify('Weekly report could not be saved: ' + (e?.message || 'unknown reason')) }
     }, 5000)
     return () => window.clearTimeout(t)

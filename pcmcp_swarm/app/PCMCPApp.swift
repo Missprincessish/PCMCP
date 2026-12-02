@@ -1,0 +1,238 @@
+// PCMCP.app — the dashboard as a real Mac app (Dock window + menu-bar icon). PCMCP 1.5.0.
+// Built by: pcmcp_swarm/app/build.sh (universal arm64 + x86_64). Installed by: `pcmcp app` (assembles ~/Applications/PCMCP.app).
+// What it does: starts your PCMCP (the Python that installed it, read from Resources/launch.json) if it isn't running,
+// opens the dashboard with an already-approved session, keeps running in the menu bar when the window closes
+// (so daily counts keep being saved), and stops the PCMCP it started when you Quit. Nothing else runs.
+import Cocoa
+import WebKit
+import UserNotifications
+
+struct Launch: Decodable { let python: String; let config: String?; let port: Int; let version: String }
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
+    var window: NSWindow!
+    var web: WKWebView!
+    var status: NSStatusItem!
+    var server: Process?
+    var launch: Launch!
+    var token = ""
+    let background = CommandLine.arguments.contains("--background")
+
+    // MARK: start
+    func applicationDidFinishLaunching(_ n: Notification) {
+        let res = Bundle.main.resourceURL!
+        guard let data = try? Data(contentsOf: res.appendingPathComponent("launch.json")),
+              let l = try? JSONDecoder().decode(Launch.self, from: data) else { fatal("PCMCP.app is damaged (launch.json missing). Reinstall with: pcmcp app"); return }
+        launch = l
+        setupMenuBar()
+        setupWindow()
+        if !background { showWindow() } else { NSApp.setActivationPolicy(.accessory) }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        DispatchQueue.global().async { self.ensureServer() }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
+    func applicationWillTerminate(_ n: Notification) {
+        if let p = server, p.isRunning { p.terminate(); p.waitUntilExit() }   // only the PCMCP this app started
+    }
+
+    // MARK: server
+    func pcmcp(_ args: [String]) -> Process {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: launch.python)
+        p.arguments = ["-m", "pcmcp_swarm"] + args
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+        if let c = launch.config { env["PCMCP_CONFIG"] = c }
+        p.environment = env
+        return p
+    }
+
+    func run(_ args: [String]) -> String {
+        let p = pcmcp(args); let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
+        do { try p.run() } catch { return "" }
+        let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return String(data: d, encoding: .utf8) ?? ""
+    }
+
+    func health() -> [String: Any]? {
+        let sem = DispatchSemaphore(value: 0); var out: [String: Any]?
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(launch.port)/v1/health")!); req.timeoutInterval = 2
+        URLSession.shared.dataTask(with: req) { d, r, _ in
+            if let d = d, (r as? HTTPURLResponse)?.statusCode == 200 { out = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] }
+            sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + 3); return out
+    }
+
+    func sessionFile() -> URL? {
+        let out = run(["analytics", "app-info"])
+        guard let j = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any], let f = j["session_file"] as? String else { return nil }
+        return URL(fileURLWithPath: f)
+    }
+
+    func readSession(_ f: URL) -> (token: String, pid: Int32)? {
+        guard let d = try? Data(contentsOf: f), let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+              let t = j["token"] as? String, let pid = j["pid"] as? Int else { return nil }
+        return (t, Int32(pid))
+    }
+
+    func ensureServer() {
+        guard let sf = sessionFile() else { return fatalOnMain("Could not run PCMCP with \(launch.python).\nIf you moved or deleted that Python, reinstall PCMCP and run: pcmcp app") }
+        // 1. An app-started PCMCP is already running (e.g. this app was relaunched): reuse it.
+        if let h = health(), h["api"] as? String == "pcmcp.analytics", let s = readSession(sf), kill(s.pid, 0) == 0 {
+            token = s.token; return DispatchQueue.main.async { self.load() }
+        }
+        // 2. Start ours. --replace stops an older PCMCP on the port (PCMCP processes only, never anything else).
+        try? FileManager.default.removeItem(at: sf)
+        let logDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/PCMCP")
+        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let log = logDir.appendingPathComponent("server.log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        let p = pcmcp(["analytics", "serve", "--port", String(launch.port), "--allow-manage", "--app-session", "--replace"])
+        if let h = try? FileHandle(forWritingTo: log) { p.standardOutput = h; p.standardError = h }
+        do { try p.run() } catch { return fatalOnMain("Could not start PCMCP: \(error.localizedDescription)") }
+        server = p
+        for _ in 0..<80 {
+            if !p.isRunning { break }
+            if health() != nil, let s = readSession(sf), s.pid == p.processIdentifier { token = s.token; return DispatchQueue.main.async { self.load() } }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        fatalOnMain("PCMCP did not start.\n\n" + String(text.suffix(1500)))
+    }
+
+    // MARK: window
+    func setupWindow() {
+        let cfg = WKWebViewConfiguration()
+        cfg.userContentController.add(self, name: "pcmcp")
+        cfg.applicationNameForUserAgent = "PCMCPApp/\(launch.version)"
+        web = WKWebView(frame: .zero, configuration: cfg)
+        web.uiDelegate = self; web.navigationDelegate = self
+        web.setValue(false, forKey: "drawsBackground")
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "PCMCP"; window.minSize = NSSize(width: 1180, height: 700); window.center()
+        window.setFrameAutosaveName("PCMCPMain"); window.isReleasedWhenClosed = false; window.delegate = self
+        window.backgroundColor = NSColor(red: 0.03, green: 0.035, blue: 0.03, alpha: 1)
+        window.contentView = web
+        web.loadHTMLString("<body style='background:#070908;color:#9aa59d;font:15px -apple-system;display:grid;place-items:center;height:90vh'>Starting PCMCP…</body>", baseURL: nil)
+    }
+
+    func load() {
+        let u = URL(string: "http://127.0.0.1:\(launch.port)/#pcmcp-session=\(token)&manage=1")!
+        web.load(URLRequest(url: u))
+    }
+
+    func showWindow() {
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ n: Notification) {
+        NSApp.setActivationPolicy(.accessory)   // Dock icon goes away; the menu-bar icon stays and PCMCP keeps counting
+    }
+
+    // MARK: menu bar
+    func setupMenuBar() {
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let img = NSImage(contentsOf: Bundle.main.resourceURL!.appendingPathComponent("menubar.png")) { img.isTemplate = true; img.size = NSSize(width: 18, height: 18); status.button?.image = img }
+        else if let img = NSImage(systemSymbolName: "waveform.path.ecg.rectangle", accessibilityDescription: "PCMCP") { img.isTemplate = true; status.button?.image = img }
+        else { status.button?.title = "P" }
+        let m = NSMenu()
+        m.addItem(withTitle: "Open PCMCP Dashboard", action: #selector(openDash), keyEquivalent: "o")
+        m.addItem(withTitle: "Open in Web Browser", action: #selector(openBrowser), keyEquivalent: "")
+        m.addItem(.separator())
+        let login = NSMenuItem(title: "Start PCMCP When I Log In", action: #selector(toggleLogin), keyEquivalent: "")
+        login.state = loginInstalled() ? .on : .off; m.addItem(login)
+        m.addItem(withTitle: "Show Server Log", action: #selector(showLog), keyEquivalent: "")
+        m.addItem(.separator())
+        m.addItem(withTitle: "Quit PCMCP (stops counting)", action: #selector(quit), keyEquivalent: "q")
+        m.items.forEach { $0.target = self }
+        status.menu = m
+        // App menu so Cmd-Q / Cmd-W / copy-paste work in the window
+        let main = NSMenu(); let appItem = NSMenuItem(); main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        appMenu.addItem(withTitle: "Quit PCMCP", action: #selector(quit), keyEquivalent: "q").target = self
+        appItem.submenu = appMenu
+        let editItem = NSMenuItem(); main.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        let viewItem = NSMenuItem(); main.addItem(viewItem)
+        let view = NSMenu(title: "View"); view.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r").target = self
+        viewItem.submenu = view
+        NSApp.mainMenu = main
+    }
+
+    @objc func openDash() { showWindow() }
+    @objc func reload() { if token.isEmpty { DispatchQueue.global().async { self.ensureServer() } } else { load() } }
+    @objc func openBrowser() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(launch.port)/#pcmcp-session=\(token)&manage=1")!) }
+    @objc func showLog() { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/PCMCP/server.log")) }
+    @objc func quit() { NSApp.terminate(nil) }
+
+    var agent: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/io.pcmcp.app.plist") }
+    func loginInstalled() -> Bool { FileManager.default.fileExists(atPath: agent.path) }
+    @objc func toggleLogin(_ item: NSMenuItem) {
+        if loginInstalled() { try? FileManager.default.removeItem(at: agent); item.state = .off; return }
+        let plist: [String: Any] = ["Label": "io.pcmcp.app", "ProgramArguments": [Bundle.main.executablePath!, "--background"], "RunAtLoad": true]
+        try? FileManager.default.createDirectory(at: agent.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let d = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) { try? d.write(to: agent); item.state = .on }
+    }
+
+    // MARK: page bridge (folder/file picker, save, notifications, open)
+    func userContentController(_ c: WKUserContentController, didReceive msg: WKScriptMessage) {
+        guard let b = msg.body as? [String: Any], let cmd = b["cmd"] as? String else { return }
+        switch cmd {
+        case "pickFolder", "pickFile":
+            let panel = NSOpenPanel(); panel.canChooseDirectories = cmd == "pickFolder"; panel.canChooseFiles = cmd == "pickFile"; panel.allowsMultipleSelection = false
+            if cmd == "pickFile" { panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText] }
+            panel.beginSheetModal(for: window) { r in
+                let path = r == .OK ? (panel.url?.path ?? "") : ""
+                let id = (b["id"] as? String ?? "").filter { $0.isLetter || $0.isNumber }
+                self.web.evaluateJavaScript("window.__pcmcpPicked && window.__pcmcpPicked(\(self.js(id)), \(self.js(path)))")
+            }
+        case "save":
+            let panel = NSSavePanel(); panel.nameFieldStringValue = (b["name"] as? String) ?? "pcmcp.txt"
+            panel.beginSheetModal(for: window) { r in if r == .OK, let u = panel.url { try? ((b["data"] as? String) ?? "").write(to: u, atomically: true, encoding: .utf8) } }
+        case "openHTML":
+            let u = FileManager.default.temporaryDirectory.appendingPathComponent("pcmcp-report.html")
+            try? ((b["html"] as? String) ?? "").write(to: u, atomically: true, encoding: .utf8); NSWorkspace.shared.open(u)
+        case "notify":
+            let n = UNMutableNotificationContent(); n.title = (b["title"] as? String) ?? "PCMCP"; n.body = (b["body"] as? String) ?? ""
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
+        default: break
+        }
+    }
+    func js(_ s: String) -> String { (try? String(data: JSONSerialization.data(withJSONObject: [s]), encoding: .utf8)).map { String($0.dropFirst().dropLast()) } ?? "\"\"" }
+
+    // Links that open a new window (release notes, help pages) go to the default browser.
+    func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
+        if let u = a.request.url, u.scheme == "https" || u.host == "127.0.0.1" { NSWorkspace.shared.open(u) }
+        return nil
+    }
+    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler h: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let u = a.request.url, a.navigationType == .linkActivated, u.host != "127.0.0.1" { NSWorkspace.shared.open(u); return h(.cancel) }
+        h(.allow)
+    }
+    func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = NSAlert(); a.messageText = m; a.runModal(); completionHandler()
+    }
+
+    // MARK: errors
+    func fatalOnMain(_ s: String) { DispatchQueue.main.async { self.fatal(s) } }
+    func fatal(_ s: String) {
+        let esc = s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+        web?.loadHTMLString("<body style='background:#070908;color:#e8e8e8;font:14px -apple-system;padding:40px'><h2>PCMCP could not open</h2><pre style='white-space:pre-wrap;color:#ffb3ad'>\(esc)</pre><p>Use the PCMCP menu-bar icon → Show Server Log for details, or press ⌘R to try again.</p></body>", baseURL: nil)
+        showWindow()
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

@@ -52,7 +52,8 @@ def _version():
         from importlib.metadata import version
         return version("pcmcp")
     except Exception:
-        return "0.0"
+        from .. import __version__
+        return __version__
 
 
 PAGE_SHELL = ("<!doctype html><meta charset=utf-8><title>{title}</title><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -502,6 +503,34 @@ def _notifications(srv, limit) -> list:
         eng.close()
 
 
+def render_report(r) -> str:
+    """Report data -> a plain HTML page. Every value is text (escaped); the page has no scripts, links or images."""
+    e = _html.escape
+    if not isinstance(r, dict) or not isinstance(r.get("sections"), list) or len(json.dumps(r)) > 60000:
+        raise ApiError(400, "report must be {title, range, generated, sections: [...]} under 60 KB")
+    t = lambda x, n=200: e(str(x if x is not None else "")[:n])
+    parts = [f"<!doctype html><meta charset=utf-8><title>{t(r.get('title') or 'PCMCP Report')}</title>",
+             "<style>body{font:14px system-ui;max-width:900px;margin:30px auto;padding:0 20px;color:#111}h2{margin-top:28px;border-bottom:2px solid #111}"
+             "h3 small{font-weight:400;color:#555;font-size:12px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:5px 8px;text-align:left}.e{color:#666}</style>",
+             f"<h1>{t(r.get('title') or 'PCMCP Report')}</h1><p>Range: {t(r.get('range'))} · Generated {t(r.get('generated'))} · Real readings from PCMCP on this computer only.</p>"]
+    for sec in r["sections"][:20]:
+        if not isinstance(sec, dict):
+            continue
+        parts.append(f"<h2>{t(sec.get('title'))}</h2>")
+        if sec.get("empty"):
+            parts.append(f"<p class=e>{t(sec['empty'])}. Nothing is filled in.</p>")
+            continue
+        for src in (sec.get("sources") or [])[:50]:
+            if not isinstance(src, dict):
+                continue
+            parts.append(f"<h3>{t(src.get('label'))} <small>{t(src.get('type'))} · {t(src.get('status'))} · last read {t(src.get('last') or 'never')}</small></h3>")
+            rows = [x for x in (src.get("rows") or [])[:200] if isinstance(x, dict)]
+            parts.append("<table><tr><th>Metric</th><th>Value</th><th>Read at</th></tr>" + "".join(
+                f"<tr><td>{t(x.get('metric'))}</td><td>{t(x.get('value'))}</td><td>{t(x.get('read'))}</td></tr>" for x in rows) + "</table>"
+                if rows else "<p class=e>No values stored yet.</p>")
+    return "".join(parts)
+
+
 def _shared_note(srv):
     from . import reporting
     st = reporting.status(srv.paths)
@@ -639,18 +668,13 @@ def route(srv, method, path, q, body, auth=None):
                 with _LOCK:
                     return 200, _public_connection(eng.set_enabled(parts[1], en))
             if parts == ["reports", "save"]:
-                # Weekly report: the page sends the report it built; PCMCP saves it as ONE html file in a fixed folder
-                # (~/Documents/PCMCP Reports) under a name it chooses itself. Nothing else is written.
-                html = (body or {}).get("html")
-                if not isinstance(html, str) or not html.startswith("<!doctype html>") or len(html) > 60000:
-                    raise ApiError(400, "html must be a report page (<!doctype html>, under 60 KB)")
-                low = html.lower()
-                if re.search(r"<\s*(script|iframe|object|embed|link|img|form|base)\b|http-equiv|\son[a-z]+\s*=|javascript:|src\s*=|href\s*=", low):
-                    raise ApiError(400, "a report page may only contain text, tables and inline styles")
+                # Weekly report: the page sends the report's DATA; PCMCP renders it itself (every value escaped) and saves
+                # ONE html file in a fixed folder under a name it chooses. No page-supplied HTML is ever written.
+                html = render_report((body or {}).get("report"))
                 import datetime as _dt
+                import os as _os
                 folder = Path((srv.cfg.get("analytics") or {}).get("reports_dir") or (Path.home() / "Documents" / "PCMCP Reports")).expanduser()
                 folder.mkdir(parents=True, exist_ok=True)
-                import os as _os
                 for n in range(1, 100):          # never overwrite, never follow a symlink
                     f = folder / (f"pcmcp-report-{_dt.date.today().isoformat()}" + (f"-{n}" if n > 1 else "") + ".html")
                     try:

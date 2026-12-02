@@ -57,7 +57,7 @@ export function ReportBuilder({ range, notify }: { range: string; notify: (s: st
     <div className="report-actions"><button className="secondary-button" onClick={() => setReport(null)}>← Change sections</button>
       <button className="secondary-button" onClick={() => { save('pcmcp-report.html', reportHtml(report), 'text/html'); notify('Report saved as a web page') }}>Download HTML</button>
       <button className="secondary-button" onClick={() => { save('pcmcp-report.json', JSON.stringify(report, null, 2), 'application/json'); notify('Report saved as JSON') }}>Download JSON</button>
-      <button className="secondary-button" onClick={() => { const w = window.open('', '_blank'); if (w) { w.document.write(reportHtml(report)); w.document.close(); w.print() } else notify('Allow pop-ups to print') }}>Print</button></div>
+      <button className="secondary-button" onClick={() => { const app = (window as any).webkit?.messageHandlers?.pcmcp; if (app) { app.postMessage({ cmd: 'openHTML', html: reportHtml(report) }); notify('Opened in your browser: use File > Print there'); return } const w = window.open('', '_blank'); if (w) { w.document.write(reportHtml(report)); w.document.close(); w.print() } else notify('Allow pop-ups to print') }}>Print</button></div>
     <p className="real-note">Generated {new Date(report.generated).toLocaleString()} · {report.range} · real readings only; empty sections say why.</p>
     {report.sections.map(s => <section key={s.id} className="report-section" data-report-section={s.id}><h3>{s.title}</h3>
       {s.empty ? <p className="real-note">{s.empty}. Nothing is filled in.</p> : s.sources.map((src, i) => <div key={i} className="report-source">

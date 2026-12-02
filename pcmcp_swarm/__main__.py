@@ -276,6 +276,8 @@ def main(argv=None):
     drive_cli.add_parser(sub)
     from .analytics import cli as analytics_cli
     analytics_cli.add_parser(sub)
+    from . import app as app_mod
+    app_mod.add_parser(sub)
     args = ap.parse_args(argv)
     if argv is not None:
         args._argv = ["python3", "-m", "pcmcp_swarm", *argv]

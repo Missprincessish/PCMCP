@@ -1,0 +1,99 @@
+"""`pcmcp app`: put a real PCMCP app in ~/Applications and open it (macOS). No Terminal needed after this one command.
+
+The app shell is a small prebuilt universal binary shipped inside this package (bin/PCMCP, built from PCMCPApp.swift by
+build.sh). This command assembles the .app bundle on YOUR Mac (so macOS does not treat it as a download from the
+internet), records which Python runs PCMCP (this one), signs it ad hoc for this computer, and opens it.
+Re-running it (e.g. after an update) refreshes the app in place. `pcmcp app --remove` moves it to the Trash.
+"""
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).parent
+APP_NAME = "PCMCP.app"
+BUNDLE_ID = "io.pcmcp.app"
+
+
+def _version():
+    try:
+        from importlib.metadata import version
+        return version("pcmcp")
+    except Exception:
+        from .. import __version__
+        return __version__
+
+
+def app_path(dest: str | None = None) -> Path:
+    return Path(dest).expanduser() / APP_NAME if dest else Path.home() / "Applications" / APP_NAME
+
+
+def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out=print) -> Path:
+    if sys.platform != "darwin":
+        raise SystemExit("The PCMCP app is for macOS. On other systems run: "
+                         f"{sys.executable} -m pcmcp_swarm analytics serve --allow-manage  and open http://127.0.0.1:{port}/")
+    binary = HERE / "bin" / "PCMCP"
+    if not binary.is_file():
+        raise SystemExit("This PCMCP package has no app shell (bin/PCMCP missing). Reinstall PCMCP 1.5.0 or newer.")
+    app = app_path(dest)
+    tmp = app.with_name(".PCMCP-building.app")
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "Contents" / "MacOS").mkdir(parents=True)
+    (tmp / "Contents" / "Resources").mkdir(parents=True)
+    shutil.copy2(binary, tmp / "Contents" / "MacOS" / "PCMCP")
+    os.chmod(tmp / "Contents" / "MacOS" / "PCMCP", 0o755)
+    for name in ("AppIcon.icns", "menubar.png"):
+        if (HERE / "bin" / name).is_file():
+            shutil.copy2(HERE / "bin" / name, tmp / "Contents" / "Resources" / name)
+    launch = {"python": sys.executable, "config": os.environ.get("PCMCP_CONFIG") or None, "port": port, "version": _version()}
+    (tmp / "Contents" / "Resources" / "launch.json").write_text(json.dumps(launch, indent=2))
+    info = {"CFBundleName": "PCMCP", "CFBundleDisplayName": "PCMCP", "CFBundleIdentifier": BUNDLE_ID, "CFBundleExecutable": "PCMCP",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": _version(), "CFBundleVersion": _version(),
+            "CFBundleIconFile": "AppIcon", "LSMinimumSystemVersion": "12.0", "NSHighResolutionCapable": True,
+            "LSApplicationCategoryType": "public.app-category.developer-tools",
+            "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+            "NSHumanReadableCopyright": "PCMCP. Runs only on this computer."}
+    with open(tmp / "Contents" / "Info.plist", "wb") as f:
+        plistlib.dump(info, f)
+    subprocess.run(["codesign", "--force", "--deep", "-s", "-", str(tmp)], capture_output=True)   # ad hoc, this Mac only
+    if app.exists():
+        subprocess.run(["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'], capture_output=True, timeout=15)
+        old = app.with_name(".PCMCP-old.app")
+        shutil.rmtree(old, ignore_errors=True)
+        app.rename(old)
+        shutil.rmtree(old, ignore_errors=True)       # our own previous build, replaced by the new one
+    app.parent.mkdir(parents=True, exist_ok=True)
+    tmp.rename(app)
+    subprocess.run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", str(app)], capture_output=True)
+    out(f"PCMCP app installed: {app}")
+    out("Open it any time from Launchpad, Spotlight (type PCMCP) or ~/Applications. Drag it to your Dock to keep it there.")
+    if open_it:
+        subprocess.run(["open", str(app)])
+        out("Opening it now.")
+    return app
+
+
+def remove(dest: str | None = None, out=print):
+    app = app_path(dest)
+    if not app.exists():
+        out("No PCMCP app installed at " + str(app)); return
+    subprocess.run(["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'], capture_output=True, timeout=15)
+    subprocess.run(["osascript", "-e", f'tell application "Finder" to delete POSIX file "{app}"'], capture_output=True, timeout=30)
+    agent = Path.home() / "Library" / "LaunchAgents" / "io.pcmcp.app.plist"
+    if agent.exists():
+        agent.unlink()
+    out(f"Moved {app} to the Trash." if not app.exists() else f"Could not move {app} to the Trash; drag it there yourself.")
+
+
+def add_parser(sub):
+    s = sub.add_parser("app", help="install the PCMCP app (macOS): a Dock window + menu-bar icon, no Terminal needed after this")
+    s.add_argument("--dest", help="folder to put PCMCP.app in (default ~/Applications)")
+    s.add_argument("--no-open", action="store_true", help="install but don't open it")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--remove", action="store_true", help="quit the app and move it to the Trash")
+    s.set_defaults(fn=lambda a: remove(a.dest) if a.remove else install(a.dest, not a.no_open, a.port))
