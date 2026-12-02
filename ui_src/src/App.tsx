@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { LIVE_MAP, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
+import { LIVE_MAP, MULTI_MAP, ALL_TERRITORIES, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
 import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
 import { ReportBuilder } from './pcmcp/report'
+import { SourcesPage } from './pcmcp/sources'
 import { RealQuestBoard, RealQuestJournal, RealBossBattles, RealGameFeed, RealGameConnections, RealCompanions, RealAchievements, RealTrophyVault, RealTerritoryDetail, RealCharacter, RealGameSetup } from './pcmcp/game-real'
 
 type Mode = 'professional' | 'sidequest'
@@ -258,6 +259,7 @@ function Professional(p: ProfessionalProps) {
   const live = useLive()
   const [activeNav, setActiveNav] = useState('Overview')
   useEffect(() => { const h = (e: any) => { p.setView(e.detail); p.setSelectedTerritory(null); setActiveNav('Overview') }; window.addEventListener('pcmcp-go', h); return () => window.removeEventListener('pcmcp-go', h) })  // eslint-disable-line
+  useEffect(() => { const h = (e: any) => { const t = territories.find(x => x.id === e.detail); if (t) selectNav(t.proName) }; window.addEventListener('pcmcp-territory', h); return () => window.removeEventListener('pcmcp-territory', h) })  // eslint-disable-line
   const [expandedWidget, setExpandedWidget] = useState<string | null>(null)
   const [hiddenWidgets, setHiddenWidgets] = useState<string[]>([])
   const [searchQuery, setSearchQuery] = useState('')
@@ -313,14 +315,14 @@ function Professional(p: ProfessionalProps) {
           <button onClick={() => p.setView('privacy')} className={p.view === 'privacy' ? 'active' : ''}><Icon name="shield" /><span>Privacy & Permissions</span></button>
           <button onClick={() => p.setView('settings')} className={p.view === 'settings' ? 'active' : ''}><Icon name="gear" /><span>Settings</span></button>
         </nav>
-        <div className="sidebar-usage"><span>LIVE SOURCES</span><strong>{live.liveCount} <em>/ {Object.keys(LIVE_MAP).length}</em></strong><div><i style={{ width: `${(live.liveCount/Object.keys(LIVE_MAP).length)*100}%` }} /></div><small>{territories.length-Object.keys(LIVE_MAP).length} pages have no connector yet</small></div>
+        <div className="sidebar-usage"><span>LIVE SOURCES</span><strong>{live.liveCount} <em>/ {ALL_TERRITORIES().length}</em></strong><div><i style={{ width: `${(live.liveCount/ALL_TERRITORIES().length)*100}%` }} /></div><small>pages with a source reading right now</small></div>
       </aside>
 
       <main className="pro-main">
         <UpdateNotice />
         {p.view === 'overview' && (
           p.selectedTerritory
-            ? p.selectedTerritory === 'files' ? <FilesPage notify={p.notify} openModal={p.openModal} /> : <ProTerritoryDetail id={p.selectedTerritory} range={p.range} onBack={() => { p.setSelectedTerritory(null); setActiveNav('Overview') }} notify={p.notify} openModal={p.openModal} />
+            ? p.selectedTerritory === 'files' ? <FilesPage notify={p.notify} openModal={p.openModal} /> : MULTI_MAP[p.selectedTerritory] ? <SourcesPage key={p.selectedTerritory} territory={p.selectedTerritory} notify={p.notify} openModal={p.openModal} /> : <ProTerritoryDetail id={p.selectedTerritory} range={p.range} onBack={() => { p.setSelectedTerritory(null); setActiveNav('Overview') }} notify={p.notify} openModal={p.openModal} />
             : <Overview range={p.range} expandedWidget={expandedWidget} setExpandedWidget={setExpandedWidget} hiddenWidgets={hiddenWidgets} setHiddenWidgets={setHiddenWidgets} openModal={p.openModal} notify={p.notify} />
         )}
         {p.view === 'dashboards' && <CustomDashboards notify={p.notify}/>}
@@ -355,7 +357,7 @@ function Overview({ range, expandedWidget, setExpandedWidget, hiddenWidgets, set
   const notes = live.status === 'paired' ? live.notifications.length : 0
   const summaries: [string, string, string, string, string][] = [
     ['Overall health', '—', 'no score defined', 'EMPTY', '#94f66e'],
-    ['Active connections', String(live.liveCount), `of ${Object.keys(LIVE_MAP).length} with a connector`, live.liveCount ? 'LIVE' : 'EMPTY', '#55d9ff'],
+    ['Active connections', String(live.liveCount), `of ${ALL_TERRITORIES().length} pages reading`, live.liveCount ? 'LIVE' : 'EMPTY', '#55d9ff'],
     ['Needs attention', String(notes), 'alerts', notes ? 'LIVE' : 'NONE', '#f3b95f'],
     ['Resources used', diskUsed ? String(Math.round(diskUsed.value)) : '—', diskUsed ? '% disk used' : 'connect System Health', diskUsed ? 'LIVE' : 'EMPTY', '#c487ff'],
     ['Time saved', '—', 'not measured', 'EMPTY', '#94f66e'],
@@ -437,7 +439,7 @@ function ConnectionManager({ notify, openModal }: { notify: (s: string) => void;
   const [endpoint,setEndpoint]=useState('')
   const [permission,setPermission]=useState('Read-only metrics')
   const testCustom=()=>notify('Custom MCP servers cannot be connected from this page yet. Nothing was sent.')
-  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / CONNECTIONS · REAL DATA ONLY</span><h1>Add Connection</h1><p>Connect a real source, choose what to track, then read it. A new connection shows LIVE only after "Save choices and read now" (or Read now) has worked once.</p></div><button className="primary-button" onClick={() => setCustomOpen(!customOpen)}>+ Custom MCP server</button></div><LiveStatusBar openModal={openModal} notify={notify} />{live.status === 'paired' && !live.manage && <p className="real-note">This page can only look right now. Press "Allow adding connections" above to add one.</p>}<WatchRules notify={notify} />{customOpen && <div className="custom-connection"><div><span>CUSTOM MCP ENDPOINT</span><input value={endpoint} onChange={e=>setEndpoint(e.target.value)} placeholder="https://your-server.example/mcp" /></div><select aria-label="MCP permission level" value={permission} onChange={e=>setPermission(e.target.value)}><option>Read-only metrics</option><option>Metrics and actions</option></select><button className="primary-button" onClick={testCustom}>Test connection</button></div>}<div className="connection-grid">{territories.map(t=>{const conn=live.connectionFor(t.id);const connectable=!!LIVE_MAP[t.id];const kind=t.id==='files'?(live.connections.some(c=>c.type==='files'&&pillFor(c)==='tracking')?'tracking':live.connections.some(c=>c.type==='files')?pillFor(live.connections.find(c=>c.type==='files')):'notconnected'):conn?pillFor(conn):connectable?'notconnected':'noconnector';return <article className={`connection-card ${conn?'connected':'disconnected'} state-${kind}`} data-card-state={kind} key={t.id}><header><div className="service-glyph" style={{'--accent':t.accent} as React.CSSProperties}><Icon name={t.id==='files'?'folder':t.id==='developer'?'code':t.id==='ai'?'bot':t.id==='youtube'?'play':t.id==='ads'?'target':t.id==='github'?'github':t.id==='system'?'pulse':'chart'} /></div><StatusPill kind={kind as any} /></header><h3>{t.proName}</h3><p>{conn?'Real readings from your own PCMCP.':connectable?LIVE_MAP[t.id].blurb:'No real data source exists for this page yet.'}</p><LiveCardBlock territory={t.id} name={t.proName} openModal={openModal} notify={notify} /></article>})}</div></div>
+  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / CONNECTIONS · REAL DATA ONLY</span><h1>Add Connection</h1><p>Connect a real source, choose what to track, then read it. A new connection shows LIVE only after "Save choices and read now" (or Read now) has worked once.</p></div><button className="primary-button" onClick={() => setCustomOpen(!customOpen)}>+ Custom MCP server</button></div><LiveStatusBar openModal={openModal} notify={notify} />{live.status === 'paired' && !live.manage && <p className="real-note">This page can only look right now. Press "Allow adding connections" above to add one.</p>}<WatchRules notify={notify} />{customOpen && <div className="custom-connection"><div><span>CUSTOM MCP ENDPOINT</span><input value={endpoint} onChange={e=>setEndpoint(e.target.value)} placeholder="https://your-server.example/mcp" /></div><select aria-label="MCP permission level" value={permission} onChange={e=>setPermission(e.target.value)}><option>Read-only metrics</option><option>Metrics and actions</option></select><button className="primary-button" onClick={testCustom}>Test connection</button></div>}<div className="connection-grid">{territories.map(t=>{const conn=live.connectionFor(t.id);const connectable=!!LIVE_MAP[t.id];const kind=MULTI_MAP[t.id]?(live.liveFor(t.id)?'tracking':conn?pillFor(conn):'notconnected'):t.id==='files'?(live.connections.some(c=>c.type==='files'&&pillFor(c)==='tracking')?'tracking':live.connections.some(c=>c.type==='files')?pillFor(live.connections.find(c=>c.type==='files')):'notconnected'):conn?pillFor(conn):connectable?'notconnected':'noconnector';return <article className={`connection-card ${conn?'connected':'disconnected'} state-${kind}`} data-card-state={kind} key={t.id}><header><div className="service-glyph" style={{'--accent':t.accent} as React.CSSProperties}><Icon name={t.id==='files'?'folder':t.id==='developer'?'code':t.id==='ai'?'bot':t.id==='youtube'?'play':t.id==='ads'?'target':t.id==='github'?'github':t.id==='system'?'pulse':'chart'} /></div><StatusPill kind={kind as any} /></header><h3>{t.proName}</h3><p>{conn?'Real readings from your own PCMCP.':connectable?LIVE_MAP[t.id].blurb:MULTI_MAP[t.id]?'Connect your own accounts or a CSV export on this page.':'No real data source exists for this page yet.'}</p><LiveCardBlock territory={t.id} name={t.proName} openModal={openModal} notify={notify} /></article>})}</div></div>
 }
 
 type SavedDashboard = { id:string; name:string; description:string; widgets:string[]; updated:string }

@@ -20,8 +20,8 @@ export const statusDetail = (c: Connection) => { const s = String(c.last_status 
 const pickers: Record<string, (p: string) => void> = {}
 ;(window as any).__pcmcpPicked = (id: string, path: string) => { pickers[id]?.(path); delete pickers[id] }
 export const canPickFolder = () => IN_APP && !!(window as any).webkit?.messageHandlers?.pcmcp
-export function pickFolder(): Promise<string> {
-  return new Promise(res => { const id = Math.random().toString(36).slice(2); pickers[id] = res; (window as any).webkit.messageHandlers.pcmcp.postMessage({ cmd: 'pickFolder', id }) })
+export function pickFolder(kind: 'folder' | 'file' = 'folder'): Promise<string> {
+  return new Promise(res => { const id = Math.random().toString(36).slice(2); pickers[id] = res; (window as any).webkit.messageHandlers.pcmcp.postMessage({ cmd: kind === 'file' ? 'pickFile' : 'pickFolder', id }) })
 }
 
 const NO_TAB = '(no tab)'

@@ -59,7 +59,12 @@ class Engine:
                "env_secrets": env_secrets or {}, "metrics": [], "enabled": True, "created_at": now_iso(),
                "last_collected": None, "last_status": None}
         known = {m["name"] for m in con.metrics(rec)}
-        chosen = metrics if metrics is not None else list(getattr(con, "default_metrics", lambda: [])())
+        if metrics is not None:
+            chosen = metrics
+        elif hasattr(con, "default_metrics_for"):
+            chosen = list(con.default_metrics_for(rec))
+        else:
+            chosen = list(getattr(con, "default_metrics", lambda: [])())
         bad = [m for m in chosen if m not in known]
         if bad:
             raise ConnectorError(f"unknown metrics for {type_id}: {', '.join(bad)}")

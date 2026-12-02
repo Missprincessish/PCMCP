@@ -33,11 +33,11 @@ export const LIVE_MAP: Record<string, { type: string; field?: { key: string; lab
   github: { type: 'github', field: { key: 'repo', label: 'Repository (owner/name)', placeholder: 'Missprincessish/PCMCP' }, blurb: 'Public repository stats. Traffic needs a token you enter on this computer' },
   youtube: { type: 'youtube', field: { key: 'channel_id', label: 'Channel ID (starts with UC)', placeholder: 'UC...' }, blurb: 'Public channel stats. Needs a YouTube API key you enter on this computer' },
 }
-export const NO_CONNECTOR_NOTE: Record<string, string> = {
-  ai: 'No real connector for AI agents yet.',
-  ads: 'Google Ads is not connected: no tested connector and no sign-in exists yet.',
-  business: 'No real connector for business analytics yet.',
-}
+// Pages with several possible sources (each its own card). 'csv:ads' = a CSV import marked for that page.
+export const MULTI_MAP: Record<string, string[]> = { ai: ['deja'], ads: ['meta_ads', 'instagram', 'tiktok', 'csv:ads'], business: ['stripe', 'csv:business'] }
+export const NO_CONNECTOR_NOTE: Record<string, string> = {}
+const inMulti = (t: string, c: Connection) => (MULTI_MAP[t] || []).some(x => { const [ty, kind] = x.split(':'); return c.type === ty && (!kind || (c.params as any)?.kind === kind) })
+export const ALL_TERRITORIES = () => [...Object.keys(LIVE_MAP), ...Object.keys(MULTI_MAP)]
 
 const NAMES: Record<string, string> = {
   'disk.free_bytes': 'Disk free', 'disk.used_percent': 'Disk used', 'cpu.load_1m': 'CPU load (1 min)', 'memory.available_bytes': 'Memory available',
@@ -45,9 +45,13 @@ const NAMES: Record<string, string> = {
   'pypi.downloads_daily_with_mirrors': 'Downloads/day (incl. mirrors)', 'pypi.downloads_daily_without_mirrors': 'Downloads/day (excl. mirrors)',
   'posthog.active_installs_daily': 'Active installs/day', 'posthog.returning_installs_daily': 'Returning installs/day', 'posthog.new_installs_daily': 'New installs/day', 'posthog.installs_total': 'Installs ever reported (tests excluded)',
   'github.release_asset_downloads': 'Release file downloads',
+  'agents.sessions': 'Sessions, all agents', 'agents.messages': 'Messages, all agents', 'agents.sessions_by_agent': 'Sessions', 'agents.messages_by_agent': 'Messages',
+  'agents.sessions_by_project': 'Sessions in project', 'agents.memory_recalls': 'Memory recalls (deja)',
+  'ads.spend_daily': 'Ad spend', 'ads.impressions_daily': 'Impressions', 'ads.clicks_daily': 'Clicks', 'ads.reach_daily': 'Reach',
+  'sales.revenue_daily': 'Sales', 'sales.orders_daily': 'Charges', 'sales.refunds_daily': 'Refunds',
   'files.count': 'Files', 'files.total_bytes': 'Total size', 'files.changed_24h': 'Files changed in the last 24 h',
 }
-export const metricLabel = (m: string) => NAMES[m] || m.replace(/[._]/g, ' ').replace(/^./, c => c.toUpperCase())
+export const metricLabel = (m: string) => NAMES[m] || (m.startsWith('csv.') ? m.slice(4).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()) + ' (CSV)' : '') || m.replace(/[._]/g, ' ').replace(/^./, c => c.toUpperCase())
 export function formatValue(v: number, unit: string) {
   if (unit === 'bytes') { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0, x = v; while (x >= 1024 && i < u.length - 1) { x /= 1024; i++ } return `${x.toFixed(i ? 1 : 0)} ${u[i]}` }
   if (unit === 'percent') return `${v.toFixed(1)}%`
@@ -122,7 +126,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const fresh = status === 'paired'      // nothing from PCMCP is shown as live unless the source answered and we are paired
   const gConnections = fresh ? connections : []
   const gLatest = fresh ? latest : []
-  const connectionFor = useCallback((t: string) => { const m = LIVE_MAP[t]; return m ? gConnections.find(c => c.type === m.type) : undefined }, [gConnections])
+  const connectionFor = useCallback((t: string) => { const m = LIVE_MAP[t]; if (MULTI_MAP[t]) { const all = gConnections.filter(c => inMulti(t, c)); return all.find(c => ['ok', 'partial'].includes(statusTag(c))) || all[0] } return m ? (gConnections.filter(c => c.type === m.type).find(c => ['ok', 'partial'].includes(statusTag(c))) || gConnections.find(c => c.type === m.type)) : undefined }, [gConnections])
   const isFresh = (c: Connection) => { const g = statusTag(c); return g === 'ok' || g === 'partial' }
   const liveFor = useCallback((t: string) => { const c = connectionFor(t); return !!c && isFresh(c) }, [connectionFor])
   const metricsFor = useCallback((t: string) => {
@@ -157,7 +161,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     }
     return out
   }, [connectionFor, gLatest, totals, fresh, tracked])
-  const liveCount = useMemo(() => Object.keys(LIVE_MAP).filter(t => liveFor(t)).length, [liveFor])
+  const liveCount = useMemo(() => ALL_TERRITORIES().filter(t => liveFor(t)).length, [liveFor])
   const value: Live = { client, status, errorText, serverVersion, manage, connections: gConnections, latest: gLatest, changes: fresh ? changes : [], privacy: fresh ? privacy : null, notifications: fresh ? notifications : [], rules: fresh ? rules : [], game: fresh ? game : null, setGame, tracked, pair, unpair, refresh, setReporting, connectionFor, liveCount, liveFor, metricsFor }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
@@ -195,7 +199,9 @@ export function LiveCardBlock({ territory, name, openModal, notify }: { territor
   const L = useLive()
   const map = LIVE_MAP[territory]
   const conn = L.connectionFor(territory)
-  if (!map) return <div className="permission-row" data-live-card={territory}><span>NOT CONNECTABLE YET</span><small>{NO_CONNECTOR_NOTE[territory]}</small></div>
+  if (!map) { const n = L.connections.filter(c => inMulti(territory, c)).length
+    return <div data-live-card={territory}><div className="permission-row"><span>{n ? `${n} source${n === 1 ? '' : 's'} connected on this page` : 'Several sources can feed this page. Open it to connect one.'}</span></div>
+      <div className="connection-actions"><button onClick={() => window.dispatchEvent(new CustomEvent('pcmcp-territory', { detail: territory }))}>Open {name}</button></div></div> }
   if (conn) {
     const tag = statusTag(conn)
     const storedRows = L.latest.filter((r: any) => r.connection === conn.id && conn.metrics.includes(r.metric))
