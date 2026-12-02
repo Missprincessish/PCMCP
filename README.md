@@ -13,6 +13,8 @@ PCMCP provides deterministic, owner-controlled computer operations through MCP, 
 
 [![PyPI](https://img.shields.io/pypi/v/pcmcp)](https://pypi.org/project/pcmcp/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[![PCMCP MCP server](https://mcprush.com/badge/pcmcp/card.svg)](https://mcprush.com/to/pcmcp?ref=badge)
+
 ## Demo video
 
 Watch PCMCP find a file on another machine and send the winning code back. Deterministic bots, every step receipted:
