@@ -166,7 +166,8 @@ class Server(ThreadingHTTPServer):
                 env = dict(os.environ)
                 if self.app_token:
                     env["PCMCP_APP_SESSION"] = self.app_token
-                os.execve(sys.executable, [sys.executable] + sys.argv, env)
+                # always re-enter as a module: under `python -m` sys.argv[0] is the __main__.py path, which can't run alone
+                os.execve(sys.executable, [sys.executable, "-m", "pcmcp_swarm"] + sys.argv[1:], env)
         threading.Thread(target=go, daemon=True).start()
 
     def own_origins(self):
