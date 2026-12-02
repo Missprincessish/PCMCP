@@ -5,7 +5,8 @@ the internet except through the existing connectors, and the server only ever bi
 
 Security model (each point is covered by a test in selftest.py):
   * Binds 127.0.0.1 only. A non-loopback --host is refused.
-  * Every request needs `Authorization: Bearer <token>`. The token is random per run, printed only to the
+  * Every request needs `Authorization: Bearer <token>`, except GET /v1/health, which only says that PCMCP is running
+    and its version (no data) so a page can tell "running" from "not running". The token is random per run, printed only to the
     local terminal, never accepted in a URL, compared in constant time.
   * Host header must be 127.0.0.1:<port> or localhost:<port> (blocks DNS rebinding).
   * A request carrying an Origin header is served only if that exact origin is in the owner's allow-list
@@ -696,7 +697,7 @@ def route(srv, method, path, q, body, auth=None):
                 r = update.apply(_version())
                 if r.get("installed"):
                     srv.restart_soon()
-                return (200 if r.get("installed") or r.get("up_to_date") else 500), r
+                return 200, r          # failures carry error + pip's own last lines for the page to show
             if parts == ["game", "config"]:
                 from . import game
                 try:
@@ -788,7 +789,9 @@ def port_holder(port: int) -> dict | None:
             version = "older than 1.5"
     if not pid and version is None:
         return None
-    is_pcmcp = version is not None or "pcmcp" in cmd.lower()
+    # Only a process whose own command line runs PCMCP may be stopped by --replace (a health answer alone could come
+    # from a different program than the PID lsof picked).
+    is_pcmcp = "pcmcp" in cmd.lower()
     return {"pid": pid, "command": cmd, "pcmcp": is_pcmcp, "version": version}
 
 

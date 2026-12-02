@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var status: NSStatusItem!
     var server: Process?
     var launch: Launch!
+    var reusedPid: Int32 = 0   // an app-started PCMCP left running by a crash/force-quit, adopted on relaunch
     var token = ""
     let background = CommandLine.arguments.contains("--background")
 
@@ -22,7 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationDidFinishLaunching(_ n: Notification) {
         let res = Bundle.main.resourceURL!
         guard let data = try? Data(contentsOf: res.appendingPathComponent("launch.json")),
-              let l = try? JSONDecoder().decode(Launch.self, from: data) else { fatal("PCMCP.app is damaged (launch.json missing). Reinstall with: pcmcp app"); return }
+              let l = try? JSONDecoder().decode(Launch.self, from: data) else {
+            launch = Launch(python: "", config: nil, port: 8765, version: "?")
+            setupWindow(); fatal("PCMCP.app is damaged (launch.json missing). Reinstall it with: pcmcp app"); return }
         launch = l
         setupMenuBar()
         setupWindow()
@@ -35,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
     func applicationWillTerminate(_ n: Notification) {
         if let p = server, p.isRunning { p.terminate(); p.waitUntilExit() }   // only the PCMCP this app started
+        else if reusedPid > 0 { kill(reusedPid, SIGTERM) }                    // or the app-started one it adopted
     }
 
     // MARK: server
@@ -81,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         guard let sf = sessionFile() else { return fatalOnMain("Could not run PCMCP with \(launch.python).\nIf you moved or deleted that Python, reinstall PCMCP and run: pcmcp app") }
         // 1. An app-started PCMCP is already running (e.g. this app was relaunched): reuse it.
         if let h = health(), h["api"] as? String == "pcmcp.analytics", let s = readSession(sf), kill(s.pid, 0) == 0, portOwner() == s.pid {
-            token = s.token; return DispatchQueue.main.async { self.load() }
+            token = s.token; reusedPid = s.pid; return DispatchQueue.main.async { self.load() }
         }
         // 2. Start ours. --replace stops an older PCMCP on the port (PCMCP processes only, never anything else).
         try? FileManager.default.removeItem(at: sf)
@@ -193,8 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             guard let img = img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else { return }
             let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
             let u = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/PCMCP Dashboard \(f.string(from: Date())).png")
-            try? png.write(to: u)
-            let n = UNMutableNotificationContent(); n.title = "PCMCP"; n.body = "Picture saved to your Desktop"
+            let n = UNMutableNotificationContent(); n.title = "PCMCP"
+            do { try png.write(to: u); n.body = "Picture saved to your Desktop" } catch { n.body = "Could not save the picture: \(error.localizedDescription)" }
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
         }
     }
@@ -262,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // MARK: errors
     func fatalOnMain(_ s: String) { DispatchQueue.main.async { self.fatal(s) } }
     func fatal(_ s: String) {
+        if window == nil { setupWindow() }
         let esc = s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
         web?.loadHTMLString("<body style='background:#070908;color:#e8e8e8;font:14px -apple-system;padding:40px'><h2>PCMCP could not open</h2><pre style='white-space:pre-wrap;color:#ffb3ad'>\(esc)</pre><p>Use the PCMCP menu-bar icon → Show Server Log for details, or press ⌘R to try again.</p></body>", baseURL: nil)
         showWindow()

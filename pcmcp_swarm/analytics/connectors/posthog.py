@@ -1,7 +1,8 @@
 """Owner-side reader for PCMCP's own usage reports stored in the owner's PostHog project.
 
-Reads ONLY aggregates derived from the one event name PCMCP sends (pcmcp_active_day): which random install IDs were active
-on which UTC day. It asks PostHog's query API (POST /api/projects/<id>/query/, HogQL) with the OWNER's personal API key,
+Reads ONLY aggregates derived from PCMCP's own two event names (pcmcp_first_report, pcmcp_active_day): which random install
+IDs reported on which UTC day, minus test installs (proof-script IDs, and IDs whose first report says the copy was
+installed from a local file or source folder). It asks PostHog's query API (POST /api/projects/<id>/query/, HogQL) with the OWNER's personal API key,
 which is stored on the owner's computer (secret reference: env/keychain) and is never part of the package or the UI.
 Each result becomes a daily sample keyed by day, so re-collecting never double counts, and the local copy is exempt from
 the 90 day sample pruning (see store.prune). Counts are installs that sent a report, not people and not downloads.
@@ -87,7 +88,8 @@ class PostHog(Connector):
             per_day[datetime.now(timezone.utc).strftime("%Y-%m-%d")] = set()
         if M_TOTAL in selected:
             from datetime import datetime, timezone
-            out.append(make_sample(conn["id"], "posthog", M_TOTAL, len(seen_first), "installs", "gauge", {}, ts=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")))
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")       # keyed by day: a re-read the same day replaces it
+            out.append(make_sample(conn["id"], "posthog", M_TOTAL, len(seen_first), "installs", "gauge", {"day": today}, ts=today + "T00:00:00.000000Z"))
         for day in sorted(per_day):
             ids = per_day[day]
             new = sum(1 for i in ids if seen_first[i] == day)

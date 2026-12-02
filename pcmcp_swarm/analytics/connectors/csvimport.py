@@ -27,12 +27,31 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")[:40] or "value"
 
 
+def column_names(head, di):
+    """{metric name: column index}. Names are unique: a repeated or empty slug gets the column number added."""
+    out, seen = {}, set()
+    for i, c in enumerate(head):
+        if i == di or not c:
+            continue
+        n = "csv." + slug(c)
+        if n in seen or slug(c) == "value":
+            n = f"{n}_{i + 1}"
+        seen.add(n); out[n] = i
+    return out
+
+
 def parse_number(s):
     t = str(s or "").strip().replace(" ", "")
     if not t or t in ("--", "-", "—", "N/A", "n/a"):
         return None
     neg = t.startswith("(") and t.endswith(")")
-    t = t.strip("()").replace(",", "")
+    t = t.strip("()")
+    # decimal mark: 1,234.56 (US) or 1.234,56 (EU). With both, the last one is the decimal mark. With only commas,
+    # "1,234" / "12,345,678" are thousands, anything else ("9,00") is a decimal comma.
+    if "," in t and "." in t:
+        t = t.replace(".", "").replace(",", ".") if t.rfind(",") > t.rfind(".") else t.replace(",", "")
+    elif "," in t:
+        t = t.replace(",", "") if re.fullmatch(r"[^\d]*-?\d{1,3}(,\d{3})+[^\d]*", t) else t.replace(",", ".")
     t = re.sub(r"^[^\d\-.]+", "", t)                 # currency symbols / codes in front
     t = re.sub(r"\s*[A-Z]{3}$", "", t)                 # currency code at the end
     mult = 1
@@ -66,7 +85,8 @@ def read_table(path: str):
             raw = fh.read()
     except OSError as e:
         raise ConnectorError(f"could not open {path}: {e.strerror}") from None
-    for enc in ("utf-8-sig", "utf-16", "cp1252"):
+    encs = ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp1252")   # utf-16 only with its BOM
+    for enc in encs:
         try:
             text = raw.decode(enc)
             break
@@ -111,13 +131,8 @@ class CsvImport(Connector):
         except (ConnectorError, KeyError):
             return []
         di = next(i for i, c in enumerate(head) if _DATE_COL.match(c))
-        out = []
-        for i, c in enumerate(head):
-            if i == di or not c:
-                continue
-            if any(parse_number(r[i]) is not None for r in rows[:200] if len(r) > i):
-                out.append({"name": "csv." + slug(c), "unit": "", "kind": "gauge", "description": f"column '{c}' per day"})
-        return out
+        return [{"name": n, "unit": "", "kind": "gauge", "description": f"column '{head[i]}' per day"}
+                for n, i in column_names(head, di).items() if any(len(r) > i and parse_number(r[i]) is not None for r in rows)]
 
     def default_metrics_for(self, conn):
         return [m["name"] for m in self.metrics(conn)]       # every number column; the owner can untick some
@@ -127,7 +142,7 @@ class CsvImport(Connector):
             raise ConnectorError("only .csv or .tsv files can be imported")
         head, rows = read_table(conn["params"]["file"])
         di = next(i for i, c in enumerate(head) if _DATE_COL.match(c))
-        cols = {("csv." + slug(c)): i for i, c in enumerate(head) if i != di and c}
+        cols = column_names(head, di)
         per, skipped = {}, 0
         for r in rows:
             if len(r) <= di:

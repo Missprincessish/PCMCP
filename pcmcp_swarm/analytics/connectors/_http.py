@@ -19,7 +19,7 @@ def _reason(e) -> str:
         return ""
     err = j.get("error") if isinstance(j, dict) else None
     msg = (err.get("message") or err.get("error_user_msg") or err.get("code")) if isinstance(err, dict) else (err if isinstance(err, str) else None)
-    msg = msg or (j.get("detail") or j.get("message") if isinstance(j, dict) else None)
+    msg = msg or (j.get("detail") or j.get("message") or j.get("errors") if isinstance(j, dict) else None)
     return (": " + str(msg)[:200]) if msg else ""
 
 

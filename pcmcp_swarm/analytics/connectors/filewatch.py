@@ -137,6 +137,8 @@ class FileWatch(Connector):
                 p = os.path.join(dp, f)
                 try:
                     st = os.lstat(p)
+                except FileNotFoundError:
+                    continue                 # deleted while we looked: not an error
                 except OSError as e:
                     errors.append(e)
                     continue
@@ -153,9 +155,9 @@ class FileWatch(Connector):
                 stopped = f"stopped counting after {count:,} files / {MAX_SECONDS} s: totals are a lower bound"
                 break
         cid = conn["id"]
-        sel = set(conn.get("metrics") or [])
+        # totals are always stored (folders added before 1.5.0 have no totals in their metric list and must still get them)
         ctx.setdefault("samples", []).extend(make_sample(cid, "files", m, v, u, "gauge") for m, v, u in
-                                             ((M_COUNT, count, "files"), (M_BYTES, total, "bytes"), (M_RECENT, recent, "files")) if not sel or m in sel)
+                                             ((M_COUNT, count, "files"), (M_BYTES, total, "bytes"), (M_RECENT, recent, "files")))
         warn = ctx.setdefault("warnings", [])
         if not tracking:
             warn.append(f"more than {MAX_FILES:,} files, so per-file change tracking is off for this folder; totals are still counted")

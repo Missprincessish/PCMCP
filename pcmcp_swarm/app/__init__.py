@@ -29,14 +29,28 @@ def _version():
         return __version__
 
 
+def _quit_app():
+    """Quit a running PCMCP app (never launches it just to quit it)."""
+    subprocess.run(["osascript", "-e", f'if application id "{BUNDLE_ID}" is running then tell application id "{BUNDLE_ID}" to quit'],
+                   capture_output=True, timeout=15)
+
+
+def _trash(path: Path):
+    """Move to the Trash through Finder; the path goes in as an argument, never inside the script text."""
+    subprocess.run(["osascript", "-e", "on run argv", "-e", 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)',
+                    "-e", "end run", str(path)], capture_output=True, timeout=30)
+
+
 def app_path(dest: str | None = None) -> Path:
     return Path(dest).expanduser() / APP_NAME if dest else Path.home() / "Applications" / APP_NAME
 
 
-def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out=print) -> Path:
+def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out=print, config: str | None = None) -> Path:
     if sys.platform != "darwin":
         raise SystemExit("The PCMCP app is for macOS. On other systems run: "
                          f"{sys.executable} -m pcmcp_swarm analytics serve --allow-manage  and open http://127.0.0.1:{port}/")
+    if not 1 <= port <= 65535:
+        raise SystemExit("--port must be between 1 and 65535")
     binary = HERE / "bin" / "PCMCP"
     if not binary.is_file():
         raise SystemExit("This PCMCP package has no app shell (bin/PCMCP missing). Reinstall PCMCP 1.5.0 or newer.")
@@ -50,7 +64,8 @@ def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out
     for name in ("AppIcon.icns", "menubar.png"):
         if (HERE / "bin" / name).is_file():
             shutil.copy2(HERE / "bin" / name, tmp / "Contents" / "Resources" / name)
-    launch = {"python": sys.executable, "config": os.environ.get("PCMCP_CONFIG") or None, "port": port, "version": _version()}
+    cfg = config or os.environ.get("PCMCP_CONFIG")
+    launch = {"python": sys.executable, "config": str(Path(cfg).expanduser().resolve()) if cfg else None, "port": port, "version": _version()}
     (tmp / "Contents" / "Resources" / "launch.json").write_text(json.dumps(launch, indent=2))
     info = {"CFBundleName": "PCMCP", "CFBundleDisplayName": "PCMCP", "CFBundleIdentifier": BUNDLE_ID, "CFBundleExecutable": "PCMCP",
             "CFBundlePackageType": "APPL", "CFBundleShortVersionString": _version(), "CFBundleVersion": _version(),
@@ -60,9 +75,12 @@ def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out
             "NSHumanReadableCopyright": "PCMCP. Runs only on this computer."}
     with open(tmp / "Contents" / "Info.plist", "wb") as f:
         plistlib.dump(info, f)
-    subprocess.run(["codesign", "--force", "--deep", "-s", "-", str(tmp)], capture_output=True)   # ad hoc, this Mac only
+    sig = subprocess.run(["codesign", "--force", "--deep", "-s", "-", str(tmp)], capture_output=True, text=True)   # ad hoc, this Mac only
+    if sig.returncode != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise SystemExit("Could not sign the app for this Mac: " + (sig.stderr or sig.stdout).strip()[-300:])
     if app.exists():
-        subprocess.run(["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'], capture_output=True, timeout=15)
+        _quit_app()
         old = app.with_name(".PCMCP-old.app")
         shutil.rmtree(old, ignore_errors=True)
         app.rename(old)
@@ -82,8 +100,8 @@ def remove(dest: str | None = None, out=print):
     app = app_path(dest)
     if not app.exists():
         out("No PCMCP app installed at " + str(app)); return
-    subprocess.run(["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'], capture_output=True, timeout=15)
-    subprocess.run(["osascript", "-e", f'tell application "Finder" to delete POSIX file "{app}"'], capture_output=True, timeout=30)
+    _quit_app()
+    _trash(app)
     agent = Path.home() / "Library" / "LaunchAgents" / "io.pcmcp.app.plist"
     if agent.exists():
         agent.unlink()
@@ -96,4 +114,4 @@ def add_parser(sub):
     s.add_argument("--no-open", action="store_true", help="install but don't open it")
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--remove", action="store_true", help="quit the app and move it to the Trash")
-    s.set_defaults(fn=lambda a: remove(a.dest) if a.remove else install(a.dest, not a.no_open, a.port))
+    s.set_defaults(fn=lambda a: remove(a.dest) if a.remove else install(a.dest, not a.no_open, a.port, config=getattr(a, "config", None)))

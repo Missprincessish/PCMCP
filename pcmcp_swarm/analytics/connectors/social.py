@@ -99,6 +99,9 @@ class TikTok(Connector):
                 out.append(make_sample(conn["id"], "tiktok", m, u[k], unit, "gauge", who))
         if "tiktok.recent_views" in selected:
             v = post_json(f"{base}/v2/video/list/?fields=view_count", {"max_count": 20}, h)
+            verr = (v.get("error") or {})
+            if verr.get("code") not in (None, "ok"):
+                raise ConnectorError(f"TikTok video list: {verr.get('message') or verr.get('code')}")
             vids = ((v.get("data") or {}).get("videos") or [])
             out.append(make_sample(conn["id"], "tiktok", "tiktok.recent_views", sum(_num(x.get("view_count")) or 0 for x in vids if isinstance(x, dict)), "views", "gauge", {**who, "videos": str(len(vids))}))
         return out
@@ -195,6 +198,8 @@ class Stripe(Connector):
                 else:
                     slot[2] += abs(amt)
             pages += 1
+            if d.get("has_more") and rows and pages >= 50:
+                ctx.setdefault("warnings", []).append("more than 5,000 transactions in 30 days: only the newest 5,000 are counted")
             if not d.get("has_more") or not rows or pages >= 50:
                 break
             after = rows[-1].get("id")
@@ -205,7 +210,7 @@ class Stripe(Connector):
             if "sales.revenue_daily" in selected:
                 out.append(make_sample(conn["id"], "stripe", "sales.revenue_daily", round(amt, 2), cur.upper(), "gauge", dims, ts=ts))
             if "sales.orders_daily" in selected:
-                out.append(make_sample(conn["id"], "stripe", "sales.orders_daily", n, "charges", "gauge", dims, ts=ts))
+                out.append(make_sample(conn["id"], "stripe", "sales.orders_daily", n, "orders", "gauge", dims, ts=ts))
             if "sales.refunds_daily" in selected:
                 out.append(make_sample(conn["id"], "stripe", "sales.refunds_daily", round(ref, 2), cur.upper(), "gauge", dims, ts=ts))
         if not out:

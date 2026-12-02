@@ -69,15 +69,15 @@ class StartAndDetect(unittest.TestCase):
 
     def test_index_carries_working_start_command(self):
         st, d = _req(self.port, "GET", "/")
-        if st != 200 or b"pcmcp-start" not in d:
-            self.skipTest("interface bundle not present")
+        self.assertEqual(st, 200); self.assertIn(b"pcmcp-start", d)
         self.assertIn(sys.executable.encode(), d)
         self.assertIn(b"-m pcmcp_swarm analytics serve", d)
 
     def test_port_busy_by_pcmcp_is_named(self):
         h = api.port_holder(self.port)
-        self.assertTrue(h and h["pcmcp"], h)
-        msg = api.busy_message(self.port, h)
+        self.assertEqual(h["version"], api._version())          # it answers as PCMCP...
+        self.assertFalse(h["pcmcp"])                             # ...but this test process's command line isn't pcmcp, so --replace must not stop it
+        msg = api.busy_message(self.port, {**h, "pcmcp": True})
         self.assertIn("already used by PCMCP", msg)
         self.assertIn("--replace", msg)
 
@@ -154,9 +154,6 @@ class OneClickUpdate(unittest.TestCase):
         self.assertTrue(r["up_to_date"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class WeeklyReportSave(unittest.TestCase):
     def test_server_renders_escaped_report_and_never_overwrites(self):
@@ -175,3 +172,7 @@ class WeeklyReportSave(unittest.TestCase):
         with self.assertRaises(api.ApiError):
             api.route(srv, "POST", "/v1/reports/save", {}, {"html": "<!doctype html><script>x</script>"}, {"manage": True})
         srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

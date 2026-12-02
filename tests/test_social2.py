@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pcmcp_swarm import config as config_mod
 from pcmcp_swarm.analytics import connectors
-from pcmcp_swarm.analytics.connectors import ConnectorError
+from pcmcp_swarm.analytics.connectors import ConnectorError, csvimport, deja
 from pcmcp_swarm.analytics.engine import Engine
 
 SEEN = []
@@ -37,11 +37,18 @@ class H(BaseHTTPRequestHandler):
                                         {"name": "likes", "total_value": {"value": 7}}, {"name": "followers_count", "total_value": {"value": 321}}]})
         if p == "/v5/user_account":
             return self._send({"username": "angie", "follower_count": 44, "monthly_views": 5000, "pin_count": 12})
-        if p.startswith("/admin/api/2024-10/orders.json?"):
+        if p.startswith("/admin/api/2026-10/orders.json?") and self.headers.get("X-Shopify-Access-Token") == "BADSHOP":
+            return self._send({"errors": "[API] Invalid API key or access token (unrecognized login or wrong password)"}, 401)
+        if p.startswith("/admin/api/2026-10/orders.json?"):
             return self._send({"orders": [{"created_at": NOW, "total_price": "20.00", "currency": "USD"}, {"created_at": NOW, "total_price": "5.50", "currency": "USD"},
                                           {"created_at": NOW, "total_price": "99.00", "currency": "USD", "cancelled_at": NOW}]})
+        if p.startswith("/v2/sales?") and "access_token=REFUSED" in p:
+            return self._send({"success": False, "message": "The access token is invalid"})
+        if p.startswith("/v2/sales?") and "page_key=2" in p:
+            return self._send({"success": True, "sales": [{"created_at": NOW, "price": 500, "currency": "usd"}]})
         if p.startswith("/v2/sales?"):
-            return self._send({"success": True, "sales": [{"created_at": NOW, "price": 1500, "currency": "usd"}]})
+            return self._send({"success": True, "sales": [{"created_at": NOW, "price": 1500, "currency": "usd"}], "next_page_url": "/v2/sales?page_key=2"})
+
         if p.startswith("/api/v1/stats/timeseries?"):
             return self._send({"results": [{"date": "2026-11-30", "visitors": 12, "pageviews": 30}, {"date": "2026-12-01", "visitors": 20, "pageviews": 41}]})
         if p.startswith("/3.0/lists?"):
@@ -90,9 +97,19 @@ class Base(unittest.TestCase):
         self.assertEqual(v[("sales.revenue_daily", DAY)], 25.5); self.assertEqual(v[("sales.orders_daily", DAY)], 2)
         self.assertEqual(SEEN[0][1].get("X-Shopify-Access-Token"), "tok-us21")
 
-    def test_gumroad(self):
+    def test_gumroad_follows_next_page(self):
         v = self.run_one("gumroad", {})
-        self.assertEqual(v[("sales.revenue_daily", DAY)], 15.0)
+        self.assertEqual(v[("sales.revenue_daily", DAY)], 20.0); self.assertEqual(v[("sales.orders_daily", DAY)], 2)
+
+    def test_gumroad_refusal_reason(self):
+        os.environ["PCMCP_T2_KEY"] = "REFUSED"
+        c = self.eng.add("gumroad", "g", {"api_base": self.base}, secret={"type": "env", "name": "PCMCP_T2_KEY"})
+        self.assertIn("The access token is invalid", self.eng.collect(c["id"])[0]["detail"])
+
+    def test_shopify_error_reason_from_errors_key(self):
+        os.environ["PCMCP_T2_KEY"] = "BADSHOP"
+        c = self.eng.add("shopify", "s", {"shop": "my-store", "api_base": self.base}, secret={"type": "env", "name": "PCMCP_T2_KEY"})
+        self.assertIn("Invalid API key", self.eng.collect(c["id"])[0]["detail"])
 
     def test_plausible(self):
         v = self.run_one("plausible", {"site": "https://example.com/"})
@@ -113,6 +130,23 @@ class Base(unittest.TestCase):
         self.assertEqual(connectors.get("mailchimp").key_host({"datacenter": "us21"}), "us21.api.mailchimp.com")
         with self.assertRaises(ConnectorError):
             connectors.get("shopify").validate({"shop": "evil.com/x?"})
+
+
+class CsvAndDeja(unittest.TestCase):
+    def test_eu_numbers_and_unique_columns(self):
+        P = csvimport.parse_number
+        self.assertEqual([P("1.234,56 EUR"), P("9,00"), P("1,234"), P("$1,234.50")], [1234.56, 9.0, 1234.0, 1234.5])
+        names = csvimport.column_names(["Day", "CTR", "CTR (%)", "日本"], 0)
+        self.assertEqual(len(set(names)), 3); self.assertEqual(names["csv.ctr"], 1)
+
+    def test_deja_unexpected_shape_is_a_connector_error(self):
+        orig = deja.find_deja; deja.find_deja = lambda: "/bin/deja"
+        import subprocess
+        try:
+            with self.assertRaises(ConnectorError):
+                deja.run_stats("30d", lambda c: subprocess.CompletedProcess(c, 0, json.dumps({"harnesses": "oops"}), ""))
+        finally:
+            deja.find_deja = orig
 
 
 if __name__ == "__main__":

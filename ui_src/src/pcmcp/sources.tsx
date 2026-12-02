@@ -76,11 +76,11 @@ function AddSource({ opt, notify, done }: { opt: Opt; notify: (s: string) => voi
     setBusy(true)
     try {
       const c = await L.client.addConnection({ type: opt.type, label: label.trim() || opt.title, params: { ...vals, ...(opt.fixed || {}) } })
+      done()                                  // it exists now: close the form so pressing Add again can't make a duplicate
       await L.refresh()
       if (opt.key) { notify(`${c.label} added. Now press "Enter key" on its card; nothing is read until the key is there.`) }
       else if (c.metrics.length) { const r = await L.client.collect(c.id); await L.refresh(); notify(`${c.label}: ${r.results[0]?.status}${r.results[0]?.detail ? ' · ' + r.results[0].detail : ''}`) }
       else notify(`${c.label} added. Press "Choose columns" on its card.`)
-      done()
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   return <form onSubmit={go} style={{ display: 'grid', gap: 8, marginTop: 10 }} data-add-source-form={opt.type}>
@@ -101,9 +101,11 @@ function rowsFor(L: ReturnType<typeof useLive>, c: Connection) {
   s.forEach(x => (byMetric[x.metric] ||= []).push(x))
   for (const [m, xs] of Object.entries(byMetric)) {
     const days = xs.filter((x: any) => x.dims?.day)
-    if (days.length) {                       // daily metric: show the latest day
-      const last = days.sort((a: any, b: any) => String(a.dims.day).localeCompare(String(b.dims.day))).slice(-1)[0]
-      out.push({ label: `${metricLabel(m)} · ${String(last.dims.day).slice(5)}${last.dims.currency ? ' ' + last.dims.currency : ''}`, value: formatValue(last.value, last.unit) })
+    if (days.length) {                       // daily metric: every value of the latest day (one per currency, list...)
+      const lastDay = days.map((x: any) => String(x.dims.day)).sort().slice(-1)[0]
+      const that = days.filter((x: any) => x.dims.day === lastDay)
+      const real = that.filter((x: any) => x.dims.currency || x.value !== 0)
+      ;(real.length ? real : that.slice(0, 1)).forEach((x: any) => out.push({ label: `${metricLabel(m)} · ${lastDay.slice(5)}${x.dims.currency ? ' ' + x.dims.currency : ''}`, value: formatValue(x.value, x.unit) }))
     } else if (xs.length > 1 || xs[0]?.dims?.agent || xs[0]?.dims?.project) {
       xs.sort((a: any, b: any) => b.value - a.value).forEach((x: any) => out.push({ label: `${metricLabel(m)} · ${x.dims.agent || x.dims.project || ''}`, value: formatValue(x.value, x.unit) }))
     } else out.push({ label: metricLabel(m), value: formatValue(xs[0].value, xs[0].unit) })

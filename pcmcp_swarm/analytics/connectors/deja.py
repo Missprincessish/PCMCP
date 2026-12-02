@@ -46,7 +46,8 @@ def run_stats(window: str, runner=None) -> dict:
         d = json.loads(r.stdout)
     except ValueError:
         raise ConnectorError("deja stats did not return JSON (deja-vu 0.25 or newer is needed)") from None
-    if not isinstance(d, dict) or "harnesses" not in d:
+    if (not isinstance(d, dict) or not isinstance(d.get("harnesses"), list) or not isinstance(d.get("top_projects") or [], list)
+            or not isinstance(d.get("recall") or {}, dict)):
         raise ConnectorError("unexpected deja stats output (deja-vu 0.25 or newer is needed)")
     return d
 

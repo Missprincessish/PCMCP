@@ -21,7 +21,7 @@ export class PcmcpClient {
   // Is a PCMCP server running locally at all? (never throws)
   async available() {
     // Any HTTP answer means a server is there (old PCMCPs answer 401 without a token). Only a network failure means "not running".
-    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.status > 0; }
+    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.ok || r.status === 401; }
     catch (_) { return false; }
   }
 

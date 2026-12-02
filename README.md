@@ -88,7 +88,7 @@ pcmcp app
 
 That puts **PCMCP** in your Applications folder and opens it. From then on, open it like any app (Launchpad, Spotlight, Dock). It starts PCMCP for you and opens the dashboard already connected. Close the window and it keeps running in the menu bar so your daily numbers keep being saved; quit from the menu-bar icon. "Start PCMCP When I Log In" is in that menu. When a new version is out, the dashboard shows **Update now**: one click installs it and restarts.
 
-**Anywhere else (or without the app):** `pcmcp analytics serve --allow-manage`, then open the address it prints (for example http://127.0.0.1:8765/), click **Pair with PCMCP** and press **Allow**. If the port is taken, PCMCP says by what; `--replace` swaps out an older PCMCP.
+**Anywhere else (or without the app):** `pcmcp analytics serve --allow-manage`, then open the address it prints (for example http://127.0.0.1:8765/), click **Pair with PCMCP**, tick **Also let it add, change and remove connections** (without it the page can only look), and press **Allow**. If the port is taken, PCMCP says by what; `--replace` swaps out an older PCMCP.
 
 What you can track:
 

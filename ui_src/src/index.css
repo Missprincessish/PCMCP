@@ -297,7 +297,7 @@ button { transition: .2s ease; }
 .empty-state b { color:#cfd8d1; font-size:12px; } .empty-state svg { color:#5c8a58; }
 
 /* 1.5.0: status pills — Tracking / Not connected / No connector yet must look different at a glance (shape + colour + word) */
-.status-pill { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; font:700 9px Inter; letter-spacing:.08em; white-space:nowrap; }
+.status-pill { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; font:700 9px Inter, -apple-system, system-ui, sans-serif; letter-spacing:.08em; white-space:nowrap; }
 .status-pill i { width:7px; height:7px; border-radius:50%; flex:none; }
 .status-pill.tracking { color:#0b1a07; background:#8cff66; }
 .status-pill.tracking i { background:#0b1a07; box-shadow:0 0 0 2px #8cff6688; animation:pill-pulse 1.6s ease-in-out infinite; }

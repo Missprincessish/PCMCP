@@ -2,6 +2,7 @@
 
 What leaves this computer: an ordinary HTTPS request to pypi.org (so PyPI sees this computer's IP address and the
 'pcmcp-analytics' user agent). No install id, no version, no connection or metric data is put in the request.
+PCMCP_UPDATE_URL (tests only) points the check at another https:// or loopback address instead of pypi.org.
 It only runs when the dashboard asks (the dashboard asks once when it opens, and not at all when the owner turns
 the check off in Settings). The answer is kept in memory for six hours so repeated opens do not repeat the request."""
 from __future__ import annotations
@@ -67,9 +68,10 @@ def apply(current: str, run=None) -> dict:
         r = run(cmd)
     except (OSError, subprocess.SubprocessError) as e:
         return {"installed": False, "error": f"could not run pip: {e}"}
-    tail = "\n".join(((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-8:])
+    full = ((r.stdout or "") + (r.stderr or "")).strip()
+    tail = "\n".join(full.splitlines()[-8:])
     if r.returncode != 0:
         hint = (" This Python is managed by another tool; update with that tool (for example: pipx upgrade pcmcp)."
-                if "externally-managed" in tail else "")
+                if "externally-managed" in full else "")
         return {"installed": False, "error": "pip could not install the update." + hint, "detail": tail}
     return {"installed": True, "from": current, "to": latest, "restarting": True, "detail": tail}

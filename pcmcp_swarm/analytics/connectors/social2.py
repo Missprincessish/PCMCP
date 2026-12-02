@@ -7,7 +7,7 @@ partner approval; for those, use the CSV import.)
   facebook_page  Facebook Page (Graph API, page token)       GET graph.facebook.com/v21.0/<page id>?fields=followers_count,fan_count
   threads        Threads (Threads API, user token)            GET graph.threads.net/v1.0/me/threads_insights
   pinterest      Pinterest (API v5, user token)               GET api.pinterest.com/v5/user_account
-  shopify        Shopify store (Admin API access token)       GET <shop>.myshopify.com/admin/api/2024-10/orders.json
+  shopify        Shopify store (Admin API access token)       GET <shop>.myshopify.com/admin/api/2026-10/orders.json
   gumroad        Gumroad (access token)                       GET api.gumroad.com/v2/sales
   plausible      Plausible website analytics (API key)        GET plausible.io/api/v1/stats/timeseries
   mailchimp      Mailchimp email lists (API key)              GET <dc>.api.mailchimp.com/3.0/lists
@@ -164,7 +164,7 @@ class Shopify(Connector):
         base = conn["params"].get("api_base") or f"https://{conn['params']['shop']}.myshopify.com"
         since = datetime.fromtimestamp(time.time() - 30 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         q = urllib.parse.urlencode({"status": "any", "created_at_min": since, "limit": 250, "fields": "created_at,total_price,currency,cancelled_at"})
-        d = get_json(f"{base.rstrip('/')}/admin/api/2024-10/orders.json?{q}", {"X-Shopify-Access-Token": tok})
+        d = get_json(f"{base.rstrip('/')}/admin/api/2026-10/orders.json?{q}", {"X-Shopify-Access-Token": tok})
         orders = [o for o in d.get("orders") or [] if isinstance(o, dict) and not o.get("cancelled_at")]
         rows = []
         for o in orders:
@@ -204,6 +204,8 @@ class Gumroad(Connector):
             nxt = d.get("next_page_url")
             url = (base + nxt + ("&" if "?" in nxt else "?") + urllib.parse.urlencode({"access_token": tok})) if isinstance(nxt, str) and nxt.startswith("/v2/") else None
             pages += 1
+        if url:
+            ctx.setdefault("warnings", []).append("more than 20 pages of sales in 30 days: only the newest are counted")
         return _daily(conn, "gumroad", rows, selected, ("sales.revenue_daily", "sales.orders_daily"))
 
 

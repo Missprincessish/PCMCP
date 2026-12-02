@@ -90,9 +90,9 @@ function FolderCard({ c, tabs, notify }: { c: Connection; tabs: string[]; notify
   const v = (m: string) => { const s = L.latest.find(x => x.connection === c.id && x.metric === m); return s ? formatValue(s.value, s.unit) : '—' }
   const [renaming, setRenaming] = useState(false), [label, setLabel] = useState(c.label)
   const detail = statusDetail(c)
-  const act = async (f: () => Promise<any>, ok: string) => { try { await f(); await L.refresh(); notify(ok) } catch (e: any) { notify(e.message) } }
+  const act = async (f: () => Promise<any>, ok: string) => { try { const r = await f(); await L.refresh(); const res = r?.results?.[0]; notify(res && res.status !== 'ok' ? `${c.label}: ${res.status}${res.detail ? ' · ' + res.detail : ''}` : ok); return true } catch (e: any) { notify(e.message); return false } }
   return <article className={`folder-card state-${pill}`} data-folder-card={c.id}>
-    <header><div>{renaming ? <form onSubmit={e => { e.preventDefault(); act(() => L.client.updateMeta(c.id, { label }), 'Renamed').then(() => setRenaming(false)) }}><input aria-label="New name" value={label} onChange={e => setLabel(e.target.value)} maxLength={80} autoFocus /> <button type="submit">Save</button></form> : <h3>{c.label}</h3>}
+    <header><div>{renaming ? <form onSubmit={e => { e.preventDefault(); act(() => L.client.updateMeta(c.id, { label }), 'Renamed').then(ok => { if (ok) setRenaming(false) }) }}><input aria-label="New name" value={label} onChange={e => setLabel(e.target.value)} maxLength={80} autoFocus /> <button type="submit">Save</button></form> : <h3>{c.label}</h3>}
       <span className="tab-chip">{projectOf(c) === NO_TAB ? 'No tab' : `Tab: ${projectOf(c)}`}</span></div><StatusPill kind={pill} /></header>
     <code title="Folder path">{String((c.params as any)?.folder || '')}</code>
     <div className="folder-stats"><div><span>FILES</span><strong>{v('files.count')}</strong></div><div><span>SIZE</span><strong>{v('files.total_bytes')}</strong></div><div><span>CHANGED 24H</span><strong>{v('files.changed_24h')}</strong></div></div>

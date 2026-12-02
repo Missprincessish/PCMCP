@@ -109,7 +109,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         const seen: string[] = JSON.parse(localStorage.getItem('pcmcp-notified') || 'null') ?? null
         const ids = (nt.notifications || []).map((n: any) => n.id)
         if (seen === null) localStorage.setItem('pcmcp-notified', JSON.stringify(ids))   // first run: don't replay history
-        else { const fresh = (nt.notifications || []).filter((n: any) => !seen.includes(n.id)); fresh.slice(0, 3).forEach((n: any) => systemNotify('PCMCP: ' + n.title, String(n.detail || ''))); if (fresh.length) localStorage.setItem('pcmcp-notified', JSON.stringify([...seen, ...fresh.map((n: any) => n.id)].slice(-500))) }
+        else { const fresh = (nt.notifications || []).filter((n: any) => !seen.includes(n.id)); fresh.slice(0, 4).forEach((n: any) => systemNotify('PCMCP: ' + n.title, String(n.detail || ''))); if (fresh.length > 4) systemNotify('PCMCP', `${fresh.length - 4} more alerts: open the dashboard to see them all`); if (fresh.length) localStorage.setItem('pcmcp-notified', JSON.stringify([...seen, ...fresh.map((n: any) => n.id)].slice(-500))) }
       } catch { /* storage unavailable */ }
       const tk: Record<string, number> = {}
       await Promise.all((c.connections as Connection[]).filter(x => x.type === 'files').map(async x => { try { tk[x.id] = (await client.states(x.id)).tracked } catch { /* keep unknown */ } }))
@@ -121,7 +121,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       if (e && e.status === 401) setStatus('unpaired')
       else if (e && e.status === 0) setStatus((await client.available()) ? 'error' : 'offline')
       else { setStatus('error'); setErrorText(String(e?.message || e)) }
-      if (e && e.status === 0) setErrorText('PCMCP is running but did not answer this page. Try Check again.')
+      if (e && e.status === 0) setErrorText('it did not answer this page in time. Try Check again.')
     } finally { busy.current = false }
   }, [client])
 
