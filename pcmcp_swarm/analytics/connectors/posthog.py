@@ -14,11 +14,12 @@ import re
 from . import Connector, ConnectorError, make_sample, register
 from ._http import post_json
 
-_ID = re.compile(r"^[0-9]{1,12}$")
+_ID = re.compile(r"^([0-9]{1,12}|@current)$")
 _EVENT = re.compile(r"^[a-z][a-z0-9_]{0,60}$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}")
 _PREFIX = re.compile(r"^[a-z0-9_-]{1,40}$")
 M_ACTIVE, M_RETURN, M_NEW = "posthog.active_installs_daily", "posthog.returning_installs_daily", "posthog.new_installs_daily"
+M_TOTAL = "posthog.installs_total"
 
 
 @register
@@ -33,11 +34,15 @@ class PostHog(Connector):
             {"name": M_ACTIVE, "unit": "installs", "kind": "gauge", "description": "Installs that reported use on a UTC day (reporting installs only, not people, not downloads)"},
             {"name": M_RETURN, "unit": "installs", "kind": "gauge", "description": "Of those, installs that had also reported on an earlier day (since reporting began)"},
             {"name": M_NEW, "unit": "installs", "kind": "gauge", "description": "Of those, installs reporting for the first time that day"},
+            {"name": M_TOTAL, "unit": "installs", "kind": "gauge", "description": "Different installs that have ever reported (test installs excluded)"},
         ]
+
+    def default_metrics(self):
+        return [M_ACTIVE, M_RETURN, M_NEW, M_TOTAL]
 
     def validate(self, params):
         if not _ID.match(str(params.get("project_id", ""))):
-            raise ConnectorError("params.project_id must be your PostHog project number")
+            raise ConnectorError("params.project_id must be your PostHog project number (or @current for the project your key is limited to)")
         if not _EVENT.match(str(params.get("event", "pcmcp_active_day"))):
             raise ConnectorError("params.event must be a simple event name")
         if not _PREFIX.match(str(params.get("exclude_prefix", "pcmcp-proof-"))):
@@ -48,12 +53,19 @@ class PostHog(Connector):
             raise ConnectorError("needs your PostHog personal API key (query read). Not connected")
         p = conn["params"]
         base = p.get("api_base", "https://us.posthog.com").rstrip("/")
-        ev = p.get("event", "pcmcp_active_day")
+        evs = [p["event"]] if p.get("event") else ["pcmcp_active_day", "pcmcp_first_report"]
         xp = p.get("exclude_prefix", "pcmcp-proof-")      # test events from the proof script never count as installs
-        if not _PREFIX.match(str(xp)) or not _EVENT.match(str(ev)):
+        if not _PREFIX.match(str(xp)) or not all(_EVENT.match(str(e)) for e in evs):
             raise ConnectorError("bad connector params")
+        ev_list = ", ".join(f"'{e}'" for e in evs)
+        # Test installs never count: proof-script IDs (prefix), and copies run from a source folder or local file
+        # (install_source local_editable / local_file / not_installed_or_unreadable, sent in the first report): those are
+        # developers' own test copies, not people who installed PCMCP from PyPI.
         q = ("select distinct_id, toString(toDate(timestamp)) as d from events "
-             f"where event = '{ev}' and not startsWith(distinct_id, '{xp}') group by distinct_id, d order by d limit 50000")
+             f"where event in ({ev_list}) and not startsWith(distinct_id, '{xp}') "
+             "and distinct_id not in (select distinct_id from events where event = 'pcmcp_first_report' "
+             "and properties.install_source in ('local_editable', 'local_file', 'not_installed_or_unreadable')) "
+             "group by distinct_id, d order by d limit 50000")
         d = post_json(f"{base}/api/projects/{p['project_id']}/query/", {"query": {"kind": "HogQLQuery", "query": q}},
                       {"Authorization": "Bearer " + ctx["secret"]})
         rows = d.get("results")
@@ -73,6 +85,9 @@ class PostHog(Connector):
         if not per_day:        # the query worked and found no real installs: say 0 for today (UTC), not "Not connected"
             from datetime import datetime, timezone
             per_day[datetime.now(timezone.utc).strftime("%Y-%m-%d")] = set()
+        if M_TOTAL in selected:
+            from datetime import datetime, timezone
+            out.append(make_sample(conn["id"], "posthog", M_TOTAL, len(seen_first), "installs", "gauge", {}, ts=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")))
         for day in sorted(per_day):
             ids = per_day[day]
             new = sum(1 for i in ids if seen_first[i] == day)

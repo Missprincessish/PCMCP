@@ -31,6 +31,10 @@ class T(unittest.TestCase):
             r = eng.collect(c["id"])                                                    # idempotent
             self.assertEqual(SEEN[0][0], "/api/projects/123/query/"); self.assertEqual(SEEN[0][1], "Bearer phx_TESTKEY")
             self.assertEqual(SEEN[0][2]["query"]["kind"], "HogQLQuery"); self.assertIn("pcmcp_active_day", SEEN[0][2]["query"]["query"])
+            q = SEEN[0][2]["query"]["query"]
+            self.assertIn("pcmcp_first_report", q)                                     # an install that only opened once still counts
+            self.assertIn("not startsWith(distinct_id, 'pcmcp-proof-')", q)            # proof-script test IDs excluded
+            self.assertIn("'local_editable', 'local_file'", q)                         # developers' own source/test copies excluded
             got = {}
             for h in eng.history(c["id"], "posthog.active_installs_daily", 100): got[h["dims"]["day"] if "dims" in h else h["ts"][:10]] = h["value"]
             self.assertEqual(got, {"2026-11-29": 2, "2026-11-30": 3, "2026-12-01": 1})

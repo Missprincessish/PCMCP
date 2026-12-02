@@ -43,7 +43,7 @@ const NAMES: Record<string, string> = {
   'disk.free_bytes': 'Disk free', 'disk.used_percent': 'Disk used', 'cpu.load_1m': 'CPU load (1 min)', 'memory.available_bytes': 'Memory available',
   'pcmcp.bots_ops_total': 'Bot operations', 'pcmcp.bots_errors_total': 'Bot errors', 'pcmcp.bots_problem_count': 'Bots flagged',
   'pypi.downloads_daily_with_mirrors': 'Downloads/day (incl. mirrors)', 'pypi.downloads_daily_without_mirrors': 'Downloads/day (excl. mirrors)',
-  'posthog.active_installs_daily': 'Active installs/day', 'posthog.returning_installs_daily': 'Returning installs/day', 'posthog.new_installs_daily': 'New installs/day',
+  'posthog.active_installs_daily': 'Active installs/day', 'posthog.returning_installs_daily': 'Returning installs/day', 'posthog.new_installs_daily': 'New installs/day', 'posthog.installs_total': 'Installs ever reported (tests excluded)',
   'github.release_asset_downloads': 'Release file downloads',
   'files.count': 'Files', 'files.total_bytes': 'Total size', 'files.changed_24h': 'Files changed in the last 24 h',
 }
@@ -151,7 +151,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           : { latest: { label: metricLabel(n), value: 'Not connected', stale: true }, older: [] as any[] }
       }
       const act = usage('posthog.active_installs_daily'), ret = usage('posthog.returning_installs_daily')
-      const core = [...tl.filter((x: any) => x.incl), act.latest, ret.latest]
+      const totalInst = ph && isFresh(ph) ? gLatest.find((x: any) => x.connection === ph.id && x.metric === 'posthog.installs_total') : undefined
+      const core = [...tl.filter((x: any) => x.incl), ...(totalInst ? [{ label: metricLabel('posthog.installs_total'), value: formatValue(totalInst.value, totalInst.unit), stale: false }] : []), act.latest, ret.latest]
       return [...core, ...tl.filter((x: any) => !x.incl), ...gh, ...act.older, ...ret.older, ...out].map(({ label, value, stale }: any) => ({ label, value, stale }))
     }
     return out
