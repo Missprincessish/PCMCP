@@ -112,9 +112,24 @@ def _ctx():
     return cfg, config_mod.data_paths(cfg)
 
 
+def _active_config_path(cfg: dict) -> str:
+    return str((cfg or {}).get("_path") or config_mod.config_path())
+
+
+def _format_gate_refusal(exc: Gate) -> str:
+    msg = str(exc).strip()
+    while msg.lower().startswith("refused:"):
+        msg = msg[len("refused:"):].lstrip()
+    return f"REFUSED: {msg}"
+
+
 def _require(cfg, flag: str) -> None:
     if not (cfg.get("mcp") or {}).get(flag):
-        raise Gate(f"refused: mcp.{flag} is false. The owner must set it in the config; an MCP client cannot enable it.")
+        cfg_path = _active_config_path(cfg)
+        raise Gate(
+            f"mcp.{flag} is false. Only the owner can enable it by setting "
+            f'"mcp": {{"{flag}": true}} in {cfg_path}; an MCP client cannot enable it.'
+        )
 
 
 def _load_plan(paths, ref: str) -> dict:
@@ -150,8 +165,15 @@ def tool_scan(args):
     cfg, paths = _ctx()
     reg = reg_mod.load(paths["registry"])
     root = os.path.realpath(args["root"])
-    if not any(is_within(root, r) for r in cfg["allowed_roots"]):
-        raise Gate(f"refused: {root} is not inside allowed_roots (the bot fleet only touches approved roots)")
+    allowed_roots = cfg.get("allowed_roots") or []
+    if not any(is_within(root, r) for r in allowed_roots):
+        cfg_path = _active_config_path(cfg)
+        roots_display = ", ".join(str(r) for r in allowed_roots) if allowed_roots else "none configured"
+        raise Gate(
+            f"{root} is not inside allowed_roots (active allowed_roots in {cfg_path}: {roots_display}). "
+            f"The bot fleet only touches approved roots. To approve this path, the owner must run: "
+            f"pcmcp init --allow-root {root} (or python3 -m pcmcp_swarm init --allow-root {root})."
+        )
     plan, classification = scanner.build_plan(root, cfg, reg, {"kind": "mcp_scan", "by": "mcp-client"})
     plans_mod.save(paths, plan)
     (paths["plans"] / f"{plan['plan_hash']}.txt").write_text(plans_mod.render(plan), encoding="utf-8")
@@ -213,7 +235,7 @@ def tool_screenshot(args):
         try:
             target["name"] = clean_app_name(args["name"])
         except ValueError as e:
-            raise Gate(f"refused: {e}")
+            raise Gate(str(e))
     if kind == "region":
         try:
             target.update({k: int(args[k]) for k in ("x", "y", "w", "h")})
@@ -454,7 +476,7 @@ def _handle(req: dict) -> dict | None:
         except Gate as e:
             _, paths = _ctx()
             _log_call(paths, name, False, e)
-            return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"REFUSED: {e}"}], "isError": True}}
+            return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": _format_gate_refusal(e)}], "isError": True}}
         except runner.NotApproved as e:
             _, paths = _ctx()
             _log_call(paths, name, False, e)
