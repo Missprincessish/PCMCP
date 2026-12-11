@@ -244,15 +244,18 @@ def cmd_service_plist(args):
 
 
 def cmd_telemetry(args):
-    eng, cfg = _engine(args)
-    try:
-        if args.action == "rotate-id":
-            print("new install id:", telemetry.rotate_install_token(eng.paths))
-            return
-        p = telemetry.preview(cfg, eng.paths, eng, _version())
-        _out(args, p, json.dumps(p, indent=2) + "\n\nThis older consent preview is NOT what usage reporting sends. See `pcmcp analytics reporting preview` for the real reports.")
-    finally:
-        eng.close()
+    from . import reporting
+    print(
+        "Deprecated: `pcmcp analytics telemetry` has been replaced by `pcmcp analytics reporting` "
+        "(status, preview, on, off, history).",
+        file=sys.stderr,
+    )
+    paths = config_mod.data_paths(config_mod.load(args.config))
+    if args.action == "rotate-id":
+        print("new install id:", telemetry.rotate_install_token(paths))
+        return
+    p = reporting.preview_event(paths, _version())
+    _out(args, p, json.dumps(p, indent=2))
 
 
 def cmd_reporting(args):
@@ -292,8 +295,14 @@ def add_parser(sub):
     a = sub.add_parser("analytics", help="connect services and computers, choose metrics, collect and read them (local, read-only)")
     asub = a.add_subparsers(dest="acmd", required=True)
 
+    visible = []
+
     def p(name, fn, help_, **kw):
-        s = asub.add_parser(name, help=help_)
+        if help_ is argparse_SUPPRESS:
+            s = asub.add_parser(name)
+        else:
+            visible.append(name)
+            s = asub.add_parser(name, help=help_)
         s.add_argument("--json", action="store_true")
         s.set_defaults(fn=fn)
         return s
@@ -332,4 +341,5 @@ def add_parser(sub):
     s = p("service-plist", cmd_service_plist, "print (do not install) a macOS LaunchAgent that starts the local API at login")
     s.add_argument("--port", type=int, default=None); s.add_argument("--origin", action="append"); s.add_argument("--allow-manage", action="store_true")
     s = p("reporting", cmd_reporting, "usage reporting: status, on, off, or preview the exact event"); s.add_argument("action", choices=["status", "on", "off", "preview", "history"], nargs="?", default="status")
-    s = p("telemetry", cmd_telemetry, "opt-in usage telemetry: local preview only"); s.add_argument("action", choices=["preview", "rotate-id"], nargs="?", default="preview")
+    s = p("telemetry", cmd_telemetry, argparse_SUPPRESS); s.add_argument("action", choices=["preview", "rotate-id"], nargs="?", default="preview")
+    asub.metavar = "{" + ",".join(visible) + "}"
