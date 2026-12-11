@@ -221,10 +221,14 @@ def _run(tmp: Path, with_shot: bool):
     check("final report lists per-bot work and undo events", rep.get("per_bot") and len(rep.get("undo_events", [])) > 0)
 
     # ---- 8. bot-level safety refusals ----
-    def order(bot, action, params, mode="execute"):
-        return {"plan_hash": "selftest", "op_id": f"t-{bot}-{action}", "bot": bot, "action": action, "params": params,
-                "mode": mode, "allowed_roots": [os.path.realpath(drive)], "quarantine_dir": str(paths["quarantine"]),
-                "registry_path": str(paths["registry"]), "screenshots_dir": str(paths["screenshots"])}
+    def order(bot, action, params, mode="execute", op_id=None, undo=None):
+        o = {"plan_hash": "selftest", "op_id": op_id or f"t-{bot}-{action}", "bot": bot, "action": action,
+             "params": params, "mode": mode, "allowed_roots": [os.path.realpath(drive)],
+             "quarantine_dir": str(paths["quarantine"]), "registry_path": str(paths["registry"]),
+             "screenshots_dir": str(paths["screenshots"])}
+        if undo is not None:
+            o["undo"] = undo
+        return o
     rc = runner.call_bot(order("B", "delete", {"path": str(drive / "notes.txt"), "expect_sha256": "x"}))
     check("bot refuses an action outside its letter", rc["status"] == "refused" and drive.joinpath("notes.txt").exists(), rc)
     rc = runner.call_bot(order("B", "copy", {"src": str(drive / "notes.txt"), "dst": str(tmp / "outside.txt")}))
@@ -235,6 +239,53 @@ def _run(tmp: Path, with_shot: bool):
     check("delete refuses when the file changed since approval", rc["status"] == "refused" and drive.joinpath("notes.txt").exists(), rc)
     rc = runner.call_bot(order("S", "screenshot", {"target": {"type": "full"}, "out_path": str(drive / "x.png")}))
     check("screenshot bot only writes into the screenshots folder", rc["status"] == "refused", rc)
+
+    notes = drive / "notes.txt"
+    rc = runner.call_bot(order("B", "move", {"src": str(notes), "dst": str(notes)}, op_id="t-B-same-move"))
+    same_move_q = paths["quarantine"] / "selftest" / "t-B-same-move" / "identical_src"
+    rc_u = runner.call_bot(order("B", "move", {"src": str(notes), "dst": str(notes)}, mode="undo",
+                                 op_id="t-B-same-move", undo=rc.get("undo")))
+    check("same-file move is a safe no-op without quarantining sole copy",
+          rc["status"] == "already_done" and rc.get("undo", {}).get("same_file") is True
+          and not rc.get("undo", {}).get("identical_src_staged") and not same_move_q.exists()
+          and rc_u["status"] == "already_done" and sha256_file(notes) == before["notes.txt"], (rc, rc_u))
+
+    rc = runner.call_bot(order("B", "copy", {"src": str(notes), "dst": str(notes)}, op_id="t-B-same-copy"))
+    rc_u = runner.call_bot(order("B", "copy", {"src": str(notes), "dst": str(notes)}, mode="undo",
+                                 op_id="t-B-same-copy", undo=rc.get("undo")))
+    check("same-file copy is a safe no-op and undo keeps sole copy",
+          rc["status"] == "already_done" and rc.get("undo", {}).get("same_file") is True
+          and rc_u["status"] == "already_done" and sha256_file(notes) == before["notes.txt"], (rc, rc_u))
+
+    notes_upper = drive / "Notes.txt"
+    case_ops = plans_mod.assign_ids([{
+        "letter": "B", "bot": "B", "action": "move",
+        "params": {"src": str(notes), "dst": str(notes_upper), "expect_sha256": before["notes.txt"]},
+    }], {"kind": "selftest-case-rename"})
+    case_plan = plans_mod.make(str(drive), case_ops, {"kind": "selftest-case-rename"})
+    plans_mod.save(paths, case_plan)
+    plans_mod.record_approval(paths, case_plan["plan_hash"])
+    case_res = runner.execute(paths, cfg, reg, case_plan, dry_run=False, log=lambda *_: None)
+    case_rc = case_res["receipts"][0] if case_res["receipts"] else {}
+    entries_after = set(os.listdir(drive))
+    case_undo = runner.undo(paths, cfg, reg, case_plan, log=lambda *_: None)
+    entries_restored = set(os.listdir(drive))
+    check("case-only rename succeeds without quarantine and reverses cleanly via runner.undo",
+          case_res["halted"] is None and case_rc.get("status") == "done"
+          and case_rc.get("undo", {}).get("case_only_rename") is True
+          and case_rc.get("undo", {}).get("identical_src_staged") is False
+          and "Notes.txt" in entries_after and "notes.txt" not in entries_after
+          and bool(case_undo["receipts"]) and case_undo["receipts"][0].get("status") == "done"
+          and "notes.txt" in entries_restored and "Notes.txt" not in entries_restored
+          and sha256_file(notes) == before["notes.txt"] and snapshot(drive) == before,
+          (case_rc, case_undo))
+
+    rc_dir = runner.call_bot(order("A", "create_file", {"path": str(drive / "Work"), "content": "nope"}, op_id="t-A-dir"))
+    rc_dir_ov = runner.call_bot(order("A", "create_file", {"path": str(drive / "Work"), "content": "nope", "overwrite": True},
+                                      op_id="t-A-dir-ov"))
+    check("create_file refuses existing directory and leaves no .pcmcp-tmp files",
+          rc_dir["status"] == "refused" and rc_dir_ov["status"] == "refused"
+          and (drive / "Work").is_dir() and not list(drive.rglob("*.pcmcp-tmp")), (rc_dir, rc_dir_ov))
 
     # ---- 9. archive determinism ----
     from pcmcp_swarm.bots.bot_e import _write_zip
