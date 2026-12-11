@@ -19,9 +19,10 @@ import fnmatch
 import json
 import sqlite3
 
-from ..util import append_jsonl, canonical_json, now_iso, sha256_bytes
+from ..util import append_jsonl, append_jsonl_many, canonical_json, now_iso, sha256_bytes
 
 COMPARISONS = ("changed", "added", "removed", "above", "below", "pct_change_gte")
+_EVENT_ID_CHUNK_SIZE = 500
 
 
 def threshold_alerting(comparison, field, threshold, prev_fields, cur_fields):
@@ -71,12 +72,17 @@ class Core:
         self.db.commit()
 
     # -- receipts -----------------------------------------------------------
-    def receipt(self, kind, source, **kw):
+    def _format_receipt(self, kind, source, **kw) -> tuple[dict, dict]:
         r = {"schema": "pcmcp.receipt", "schema_version": 1, "kind": kind, "source": source, "at": now_iso(), **kw}
         text = json.dumps(r, sort_keys=True)
-        for s in [x for x in self.redact if x]:
-            text = text.replace(s, "***")
-        append_jsonl(self.receipts_path, json.loads(text))
+        for s in self.redact:
+            if s:
+                text = text.replace(s, "***")
+        return r, json.loads(text)
+
+    def receipt(self, kind, source, **kw):
+        r, redacted = self._format_receipt(kind, source, **kw)
+        append_jsonl(self.receipts_path, redacted)
         return r
 
     # -- rules --------------------------------------------------------------
@@ -133,13 +139,22 @@ class Core:
         stats = {"observed": len(observations), "added": 0, "changed": 0, "removed": 0, "unchanged": 0, "stale_ignored": 0, "alerts": 0}
         seen = set()
         rules = [r for r in self.rules() if r["enabled"] and r["source"] in (source, "*")]
+        existing = {
+            row[0]: (json.loads(row[1]), row[2], row[3])
+            for row in self.db.execute("SELECT entity, fields, observed_at, status FROM states WHERE source=?", (source,))
+        }
+        state_upserts: dict[str, tuple] = {}
+        state_deletes: list[tuple] = []
+        pending: list[tuple] = []
+
         for o in observations:
-            seen.add(o["entity"])
-            row = self.db.execute("SELECT fields, observed_at, status FROM states WHERE source=? AND entity=?", (source, o["entity"])).fetchone()
-            prev = json.loads(row[0]) if row else None
+            ent = o["entity"]
+            seen.add(ent)
+            row = existing.get(ent)
+            prev = row[0] if row else None
             if row and row[1] and o["observed_at"] < row[1]:
                 stats["stale_ignored"] += 1                      # out-of-order: never overwrite newer state
-                self.receipt("stale_ignored", source, entity=o["entity"], observed_at=o["observed_at"], newer_than=row[1])
+                pending.append(("stale_ignored", {"entity": ent, "observed_at": o["observed_at"], "newer_than": row[1]}))
                 continue
             if row is None or row[2] == "deleted":
                 ctype = "added"
@@ -147,23 +162,37 @@ class Core:
                 ctype = "changed"
             else:
                 ctype = None
-            self.db.execute("INSERT OR REPLACE INTO states VALUES(?,?,?,?,?,?,?)",
-                            (source, o["entity"], o["type"], json.dumps(o["fields"], sort_keys=True), o["observed_at"], now_iso(), "present"))
+            existing[ent] = (o["fields"], o["observed_at"], "present")
             if ctype is None:
                 stats["unchanged"] += 1
                 continue
+            state_upserts[ent] = (source, ent, o["type"], json.dumps(o["fields"], sort_keys=True), o["observed_at"], now_iso(), "present")
             stats[ctype] += 1
-            self._change(source, o["entity"], ctype, None if ctype == "added" else prev, o["fields"], o["observed_at"], rules, stats)
+            pending.append(("change", (ent, ctype, None if ctype == "added" else prev, o["fields"], o["observed_at"])))
+
         if complete:
-            gone = [r for r in self.db.execute("SELECT entity, fields FROM states WHERE source=? AND status='present'", (source,)) if r[0] not in seen]
-            for ent, f in gone:
-                prev = json.loads(f)
-                self.db.execute("UPDATE states SET status='deleted', last_seen=? WHERE source=? AND entity=?", (now_iso(), source, ent))
+            for ent, (prev, prev_obs, status) in list(existing.items()):
+                if status != "present" or ent in seen:
+                    continue
+                ts = now_iso()
+                existing[ent] = (prev, prev_obs, "deleted")
+                state_deletes.append((ts, source, ent))
                 stats["removed"] += 1
-                self._change(source, ent, "removed", prev, None, now_iso(), rules, stats)
-        self.db.execute("INSERT OR REPLACE INTO source_status VALUES(?,?,?,?,?)", (source, "ok", now_iso(), None, now_iso()))
+                pending.append(("change", (ent, "removed", prev, None, ts)))
+
+        change_rows, receipts = self._prepare_changes(source, pending, rules, stats)
+        if state_upserts:
+            self.db.executemany("INSERT OR REPLACE INTO states VALUES(?,?,?,?,?,?,?)", list(state_upserts.values()))
+        if state_deletes:
+            self.db.executemany("UPDATE states SET status='deleted', last_seen=? WHERE source=? AND entity=?", state_deletes)
+        if change_rows:
+            self.db.executemany("INSERT INTO changes VALUES(?,?,?,?,?,?,?,?,?)", change_rows)
+        now = now_iso()
+        self.db.execute("INSERT OR REPLACE INTO source_status VALUES(?,?,?,?,?)", (source, "ok", now, None, now))
         self.db.commit()
-        self.receipt("observed", source, **stats)
+        _, obs_receipt = self._format_receipt("observed", source, **stats)
+        receipts.append(obs_receipt)
+        append_jsonl_many(self.receipts_path, receipts)
         return stats
 
     def source_failed(self, source: str, error: str):
@@ -173,22 +202,60 @@ class Core:
         self.db.commit()
         self.receipt("source_inaccessible", source, error=error[:200], note="no entities were marked deleted")
 
-    def _change(self, source, entity, ctype, prev, cur, observed_at, rules, stats):
-        eid = sha256_bytes(canonical_json([source, entity, ctype, prev, cur, observed_at]))
-        try:
-            self.db.execute("INSERT INTO changes VALUES(?,?,?,?,?,?,?,?,?)",
-                            (eid, source, entity, ctype, json.dumps(prev, sort_keys=True), json.dumps(cur, sort_keys=True), observed_at, now_iso(), "pcmcp.core"))
-        except sqlite3.IntegrityError:
-            return                                              # same event replayed: recorded once
-        ch = {"event_id": eid, "ctype": ctype}
-        self.receipt("change", source, entity=entity, change=ctype, previous=prev, current=cur, event_id=eid, observed_at=observed_at)
-        for r in rules:
-            if not fnmatch.fnmatchcase(entity, r["entity"]):
+    def _prepare_changes(self, source, pending, rules, stats) -> tuple[list[tuple], list[dict]]:
+        candidates = []
+        for kind, payload in pending:
+            if kind == "change":
+                ent, ctype, prev, cur, observed_at = payload
+                eid = sha256_bytes(canonical_json([source, ent, ctype, prev, cur, observed_at]))
+                candidates.append((eid, ent, ctype, prev, cur, observed_at))
+
+        existing_eids = set()
+        if candidates:
+            unique_eids = list(dict.fromkeys(c[0] for c in candidates))
+            for i in range(0, len(unique_eids), _EVENT_ID_CHUNK_SIZE):
+                chunk = unique_eids[i:i + _EVENT_ID_CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                existing_eids.update(
+                    r[0] for r in self.db.execute(
+                        f"SELECT event_id FROM changes WHERE event_id IN ({placeholders})",
+                        chunk,
+                    )
+                )
+
+        change_rows = []
+        receipts = []
+        seen_eids = set()
+        cand_idx = 0
+        for kind, payload in pending:
+            if kind == "stale_ignored":
+                _, redacted = self._format_receipt("stale_ignored", source, **payload)
+                receipts.append(redacted)
                 continue
-            why = self._fires(r, ch, cur, prev)
-            if why:
-                stats["alerts"] += 1
-                self.receipt("alert", source, rule=r["id"], entity=entity, reason=why, event_id=eid, action="none", result="recorded")
+            eid, ent, ctype, prev, cur, observed_at = candidates[cand_idx]
+            cand_idx += 1
+            if eid in existing_eids or eid in seen_eids:
+                continue                                        # same event replayed: recorded once
+            seen_eids.add(eid)
+            change_rows.append((eid, source, ent, ctype, json.dumps(prev, sort_keys=True), json.dumps(cur, sort_keys=True), observed_at, now_iso(), "pcmcp.core"))
+            ch = {"event_id": eid, "ctype": ctype}
+            _, redacted = self._format_receipt("change", source, entity=ent, change=ctype, previous=prev, current=cur, event_id=eid, observed_at=observed_at)
+            receipts.append(redacted)
+            for r in rules:
+                if not fnmatch.fnmatchcase(ent, r["entity"]):
+                    continue
+                why = self._fires(r, ch, cur, prev)
+                if why:
+                    stats["alerts"] += 1
+                    _, alert_redacted = self._format_receipt("alert", source, rule=r["id"], entity=ent, reason=why, event_id=eid, action="none", result="recorded")
+                    receipts.append(alert_redacted)
+        return change_rows, receipts
+
+    def _change(self, source, entity, ctype, prev, cur, observed_at, rules, stats):
+        change_rows, receipts = self._prepare_changes(source, [("change", (entity, ctype, prev, cur, observed_at))], rules, stats)
+        if change_rows:
+            self.db.executemany("INSERT INTO changes VALUES(?,?,?,?,?,?,?,?,?)", change_rows)
+            append_jsonl_many(self.receipts_path, receipts)
 
     # -- reading ------------------------------------------------------------
     def changes(self, source=None, limit=50) -> list:
