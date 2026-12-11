@@ -24,7 +24,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from ..util import append_jsonl, canonical_json, now_iso, read_json, read_jsonl, sha256_bytes
+from ..util import append_jsonl, append_jsonl_batch, canonical_json, now_iso, read_json, read_jsonl, sha256_bytes
 
 GENESIS = "0" * 64
 
@@ -114,16 +114,30 @@ class ReceiptLog:
         self.prev = prev[-1]["receipt_hash"] if prev else GENESIS
         self.count = len(prev)
 
-    def write(self, receipt: dict) -> dict:
+    def write_batch(self, receipts) -> list[dict]:
+        items = list(receipts)
+        if not items:
+            return []
         with self.lock:
-            r = dict(receipt, seq=self.count + 1, prev_hash=self.prev)
-            r["receipt_hash"] = sha256_bytes(canonical_json(r))
-            append_jsonl(self.path, r)
+            prev = self.prev
+            count = self.count
+            written = []
+            for receipt in items:
+                count += 1
+                r = dict(receipt, seq=count, prev_hash=prev)
+                r["receipt_hash"] = sha256_bytes(canonical_json(r))
+                written.append(r)
+                prev = r["receipt_hash"]
+            append_jsonl_batch(self.path, written)
             if self.mirror:
-                append_jsonl(self.mirror, dict(r, run=self.path.parent.name))
-            self.prev = r["receipt_hash"]
-            self.count += 1
-            return r
+                run_name = self.path.parent.name
+                append_jsonl_batch(self.mirror, [dict(r, run=run_name) for r in written])
+            self.prev = prev
+            self.count = count
+            return written
+
+    def write(self, receipt: dict) -> dict:
+        return self.write_batch([receipt])[0]
 
 
 def verify_chain(path: Path) -> tuple:

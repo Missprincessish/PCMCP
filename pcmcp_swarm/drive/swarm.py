@@ -23,7 +23,7 @@ from .api import TRANSIENT
 def _all_transient(results) -> bool:
     """Every item still failing with a network / 5xx answer after retries: the chunk failed as a whole."""
     return bool(results) and all(s == 0 or s in TRANSIENT for s, _ in results)
-from ..util import now_iso, read_json, read_jsonl
+from ..util import append_jsonl_batch, now_iso, read_json, read_jsonl
 
 
 class Stopped(Exception):
@@ -79,6 +79,7 @@ class Engine:
         self.max_attempts = int(dcfg["chunk_max_attempts"])
         self.chunks = {}
         self.chunk_lock = threading.Lock()
+        self._chunks_write_lock = threading.Lock()
         self.stop_flag = threading.Event()
         self.state = "starting"
         self._ctl_cache = (0.0, "go")
@@ -133,10 +134,12 @@ class Engine:
             self._status_done.wait(iv)
 
     def write_status(self):
-        runs.write_json(self.run_dir / "status.json", self.status_doc())
-        with self.chunk_lock:
-            sessions = dict(self._prev_chunk_sessions)
-            sessions[self.command["command_id"]] = {"mode": self.mode, "started_at": self.started_at, "updated_at": now_iso(), "chunks": self.chunks}
+        with self._chunks_write_lock:
+            runs.write_json(self.run_dir / "status.json", self.status_doc())
+            with self.chunk_lock:
+                sessions = dict(self._prev_chunk_sessions)
+                chunks_snapshot = {cid: {**c, "bots": list(c["bots"])} for cid, c in self.chunks.items()}
+                sessions[self.command["command_id"]] = {"mode": self.mode, "started_at": self.started_at, "updated_at": now_iso(), "chunks": chunks_snapshot}
             runs.write_json(self.run_dir / "chunks.json", {"sessions": sessions})
 
     def _shot_loop(self):
@@ -325,35 +328,41 @@ class Runner(Engine):
         self.stats.done = already
         self.ids_lock = threading.Lock()
 
-    def _receipt(self, op, bot, chunk, ok, **fields):
-        return self.receipts.write({
+    def _receipt_doc(self, op, bot, chunk, ok, **fields) -> dict:
+        return {
             "run": self.run_dir.name, "plan_hash": self.compiled["plan_hash"], "command_id": self.command["command_id"],
             "issued_by": self.command["issued_by"], "op_id": op["op_id"], "letter": op["letter"], "action": op["action"],
-            "lead": op["letter"], "bot": bot, "chunk": chunk, "ok": ok, "at": now_iso(), **fields})
+            "lead": op["letter"], "bot": bot, "chunk": chunk, "ok": ok, "at": now_iso(), **fields}
+
+    def _receipt(self, op, bot, chunk, ok, **fields):
+        return self.receipts.write(self._receipt_doc(op, bot, chunk, ok, **fields))
 
     def _intent(self, ops, bot, chunk):
-        from ..util import append_jsonl
-        for op in ops:
-            append_jsonl(self.intents_path, {"op_id": op["op_id"], "bot": bot, "chunk": chunk, "at": now_iso()})
+        ts = now_iso()
+        append_jsonl_batch(self.intents_path, [{"op_id": op["op_id"], "bot": bot, "chunk": chunk, "at": ts} for op in ops])
 
-    def _fail_item(self, op, bot, chunk, status, body, refused=False):
+    def _fail_doc(self, op, bot, chunk, status, body, refused=False) -> dict:
         with self.stats.lock:
             if refused:
                 self.stats.refused += 1
             else:
                 self.stats.errors += 1
-        self._receipt(op, bot, chunk, False, error_status=status, error=body,
-                      file_id=op.get("file_id"), file_name=op.get("name"), refused=refused)
+        return self._receipt_doc(op, bot, chunk, False, error_status=status, error=body,
+                                 file_id=op.get("file_id"), file_name=op.get("name"), refused=refused)
+
+    def _fail_item(self, op, bot, chunk, status, body, refused=False):
+        return self.receipts.write(self._fail_doc(op, bot, chunk, status, body, refused=refused))
 
     # --- A: create folders
     def work_create(self, chunk, bot, cid):
-        todo, calls = [], []
+        todo, calls, pre_receipts = [], [], []
+        pre_done = 0
         for op in chunk:
             if op["op_id"] in self.done_ops:
                 continue
             parent = self.folder_ids.get(op["parent_path"])
             if parent is None:
-                self._fail_item(op, bot, cid, None, "parent folder id unknown (parent not created)", refused=True)
+                pre_receipts.append(self._fail_doc(op, bot, cid, None, "parent folder id unknown (parent not created)", refused=True))
                 continue
             if op["op_id"] in self.intended:       # resumed after a crash: did the create land?
                 found = self.client.list_query(
@@ -362,51 +371,60 @@ class Runner(Engine):
                 if len(found) == 1:
                     with self.ids_lock:
                         self.folder_ids[op["path"]] = found[0]["id"]
-                    self._receipt(op, bot, cid, True, path=op["path"], parent_id=parent, new_folder_id=found[0]["id"], recovered=True)
-                    self.stats.item_done("A")
+                    pre_receipts.append(self._receipt_doc(op, bot, cid, True, path=op["path"], parent_id=parent, new_folder_id=found[0]["id"], recovered=True))
+                    pre_done += 1
                     continue
             todo.append(op)
             calls.append({"method": "POST", "path": "/drive/v3/files", "params": {"fields": "id,name,parents"},
                           "body": {"name": op["name"], "mimeType": FOLDER_MIME, "parents": [parent]}})
+        if pre_receipts:
+            self.receipts.write_batch(pre_receipts)
+            if pre_done:
+                self.stats.item_done("A", pre_done)
         if not calls:
             return
         self._intent(todo, bot, cid)
         results, _ = self.client.batch(calls)
         if _all_transient(results):
             raise ChunkFailed(f"network/5xx failure for all {len(results)} items")
+        batch_receipts = []
+        done_n = 0
         for op, (status, body) in zip(todo, results):
             if status == 200:
                 with self.ids_lock:
                     self.folder_ids[op["path"]] = body["id"]
-                self._receipt(op, bot, cid, True, path=op["path"], parent_id=body.get("parents", [None])[0],
-                              new_folder_id=body["id"], name=op["name"])
-                self.stats.item_done("A")
+                batch_receipts.append(self._receipt_doc(op, bot, cid, True, path=op["path"], parent_id=body.get("parents", [None])[0],
+                                                        new_folder_id=body["id"], name=op["name"]))
+                done_n += 1
             else:
-                self._fail_item(op, bot, cid, status, body)
+                batch_receipts.append(self._fail_doc(op, bot, cid, status, body))
+        self.receipts.write_batch(batch_receipts)
+        if done_n:
+            self.stats.item_done("A", done_n)
 
     # --- B/E: move, copy, archive_move
     def work_move(self, chunk, bot, cid):
         rules = self.fmap.get("never_move_rules", [])
         tags = self.compiled["tags"]
-        todo, calls = [], []
+        todo, calls, pre_receipts = [], [], []
         for op in chunk:
             if op["op_id"] in self.done_ops:
                 continue
             it = self.items[op["file_id"]]
             broken = planfile.never_move_violation(it, op["to_path"], tags.get(op["file_id"], []), rules)  # check #2
             if broken:
-                self._fail_item(op, bot, cid, None, f"never-move rule {broken} (sub-bot re-check)", refused=True)
+                pre_receipts.append(self._fail_doc(op, bot, cid, None, f"never-move rule {broken} (sub-bot re-check)", refused=True))
                 continue
             dest = self.folder_ids.get(op["to_path"])
             if dest is None:
-                self._fail_item(op, bot, cid, None, f"destination {op['to_path']!r} has no folder id", refused=True)
+                pre_receipts.append(self._fail_doc(op, bot, cid, None, f"destination {op['to_path']!r} has no folder id", refused=True))
                 continue
             if op["action"] == "copy":
                 if op["op_id"] in self.intended:
                     with self.stats.lock:
                         self.stats.uncertain += 1
-                    self._receipt(op, bot, cid, False, uncertain=True, file_id=op["file_id"], file_name=op["name"],
-                                  error="copy was sent before a crash and has no receipt; not repeated, check by hand")
+                    pre_receipts.append(self._receipt_doc(op, bot, cid, False, uncertain=True, file_id=op["file_id"], file_name=op["name"],
+                                                          error="copy was sent before a crash and has no receipt; not repeated, check by hand"))
                     continue
                 calls.append({"method": "POST", "path": f"/drive/v3/files/{op['file_id']}/copy",
                               "params": {"fields": "id,name,parents,md5Checksum"},
@@ -418,12 +436,16 @@ class Runner(Engine):
                     params["removeParents"] = ",".join(remove)
                 calls.append({"method": "PATCH", "path": f"/drive/v3/files/{op['file_id']}", "params": params, "body": {}})
             todo.append((op, dest))
+        if pre_receipts:
+            self.receipts.write_batch(pre_receipts)
         if not calls:
             return
         self._intent([o for o, _ in todo], bot, cid)
         results, _ = self.client.batch(calls)
         if _all_transient(results):
             raise ChunkFailed(f"network/5xx failure for all {len(results)} items")
+        batch_receipts = []
+        done_counts = collections.Counter()
         for (op, dest), (status, body) in zip(todo, results):
             it = self.items[op["file_id"]]
             if status == 200:
@@ -433,10 +455,13 @@ class Runner(Engine):
                           "is_folder": op["is_folder"]}
                 if op["action"] == "copy":
                     fields["copy_id"] = body["id"]
-                self._receipt(op, bot, cid, True, **fields)
-                self.stats.item_done(op["letter"])
+                batch_receipts.append(self._receipt_doc(op, bot, cid, True, **fields))
+                done_counts[op["letter"]] += 1
             else:
-                self._fail_item(op, bot, cid, status, body)
+                batch_receipts.append(self._fail_doc(op, bot, cid, status, body))
+        self.receipts.write_batch(batch_receipts)
+        for letter, n in done_counts.items():
+            self.stats.item_done(letter, n)
 
     def execute(self) -> dict:
         ops = self.compiled["ops"]
@@ -488,11 +513,14 @@ class Rollback(Engine):
         self.src = [r for r in read_jsonl(run_dir / "receipts.jsonl") if r.get("ok")]
         self.holding_id = None
 
+    def _rr_doc(self, r, bot, chunk, ok, **f) -> dict:
+        return {"run": self.run_dir.name, "command_id": self.command["command_id"],
+                "issued_by": self.command["issued_by"], "undoes_seq": r["seq"],
+                "undoes_receipt_hash": r["receipt_hash"], "undoes_command_id": r["command_id"],
+                "action": "undo_" + r["action"], "bot": bot, "chunk": chunk, "ok": ok, "at": now_iso(), **f}
+
     def _rr(self, r, bot, chunk, ok, **f):
-        return self.log.write({"run": self.run_dir.name, "command_id": self.command["command_id"],
-                               "issued_by": self.command["issued_by"], "undoes_seq": r["seq"],
-                               "undoes_receipt_hash": r["receipt_hash"], "undoes_command_id": r["command_id"],
-                               "action": "undo_" + r["action"], "bot": bot, "chunk": chunk, "ok": ok, "at": now_iso(), **f})
+        return self.log.write(self._rr_doc(r, bot, chunk, ok, **f))
 
     def _holding(self):
         name = f"{self.dcfg['rollback_holding_folder']}_{self.run_dir.name}"
@@ -528,16 +556,24 @@ class Rollback(Engine):
         results, _ = self.client.batch(calls)
         if _all_transient(results):
             raise ChunkFailed("network/5xx failure for whole chunk")
+        batch_receipts = []
+        done_counts = collections.Counter()
+        err_count = 0
         for r, (status, body) in zip(todo, results):
             letter = "E" if r["action"] == "archive_move" else "B"
             if status == 200:
-                self._rr(r, bot, cid, True, target_id=body.get("id"), parents_now=body.get("parents"),
-                         parked=r["action"] in ("copy", "create_folder"))
-                self.stats.item_done(letter)
+                batch_receipts.append(self._rr_doc(r, bot, cid, True, target_id=body.get("id"), parents_now=body.get("parents"),
+                                                   parked=r["action"] in ("copy", "create_folder")))
+                done_counts[letter] += 1
             else:
-                with self.stats.lock:
-                    self.stats.errors += 1
-                self._rr(r, bot, cid, False, error_status=status, error=body)
+                err_count += 1
+                batch_receipts.append(self._rr_doc(r, bot, cid, False, error_status=status, error=body))
+        self.log.write_batch(batch_receipts)
+        if err_count:
+            with self.stats.lock:
+                self.stats.errors += err_count
+        for letter, n in done_counts.items():
+            self.stats.item_done(letter, n)
 
     def execute(self) -> dict:
         todo = [r for r in self.src if r["seq"] not in self.done_seqs]
