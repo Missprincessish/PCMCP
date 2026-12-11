@@ -7,16 +7,44 @@ from __future__ import annotations
 
 import statistics
 import threading
+import time
 from pathlib import Path
 
 from .util import atomic_write_json, now_iso, parse_iso, read_json
 
-_lock = threading.Lock()
+_locks_guard = threading.Lock()
+_bot_locks: dict[str, threading.Lock] = {}
+_cache: dict[str, dict] = {}
+_dirty: set[str] = set()
+_last_flush: dict[str, float] = {}
+_disk_sig: dict[str, tuple[int, int] | None] = {}
 RECENT = 20
+FLUSH_INTERVAL_S = 1.0
 
 
 def _path(paths, bot) -> Path:
     return paths["health"] / f"{bot}.json"
+
+
+def _key(p: Path) -> str:
+    return str(p.resolve())
+
+
+def _get_lock(key: str) -> threading.Lock:
+    with _locks_guard:
+        lock = _bot_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _bot_locks[key] = lock
+        return lock
+
+
+def _file_sig(p: Path) -> tuple[int, int] | None:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def _blank(bot):
@@ -25,32 +53,104 @@ def _blank(bot):
             "first_op_at": None, "last_heartbeat": None, "recent_finishes": []}
 
 
-def heartbeat(paths, bot, note="working") -> None:
-    with _lock:
-        h = read_json(_path(paths, bot)) or _blank(bot)
+def _load_locked(p: Path, key: str, bot: str) -> dict:
+    if key in _cache:
+        if key in _dirty or _file_sig(p) == _disk_sig.get(key):
+            return _cache[key]
+    h = read_json(p) or _blank(bot)
+    _cache[key] = h
+    _disk_sig[key] = _file_sig(p)
+    _last_flush.setdefault(key, time.monotonic())
+    return h
+
+
+def _flush_locked(p: Path, key: str, h: dict) -> None:
+    atomic_write_json(p, h)
+    _dirty.discard(key)
+    _last_flush[key] = time.monotonic()
+    _disk_sig[key] = _file_sig(p)
+
+
+def flush(paths, bot: str | None = None) -> None:
+    """Flush cached in-memory health state to disk for one bot or all bots under paths['health']."""
+    if bot is not None:
+        p = _path(paths, bot)
+        key = _key(p)
+        with _get_lock(key):
+            if key in _dirty and key in _cache:
+                _flush_locked(p, key, _cache[key])
+        return
+    base = str(Path(paths["health"]).resolve())
+    for key in list(_dirty):
+        if key.startswith(base):
+            with _get_lock(key):
+                if key in _dirty and key in _cache:
+                    _flush_locked(Path(key), key, _cache[key])
+
+
+def heartbeat(paths, bot, note="working", flush: bool | None = None) -> None:
+    p = _path(paths, bot)
+    key = _key(p)
+    with _get_lock(key):
+        h = _load_locked(p, key, bot)
         h["last_heartbeat"] = now_iso()
         h["last_activity"] = note
-        atomic_write_json(_path(paths, bot), h)
+        _dirty.add(key)
+        now_m = time.monotonic()
+        should_flush = (
+            note == "idle"
+            or flush is True
+            or flush is None
+            or (now_m - _last_flush.get(key, 0.0) >= FLUSH_INTERVAL_S)
+        )
+        if should_flush:
+            _flush_locked(p, key, h)
 
 
-def record(paths, receipt: dict) -> None:
+def record(paths, receipt: dict, flush: bool | None = None) -> None:
     bot = receipt.get("bot") or "?"
-    with _lock:
-        h = read_json(_path(paths, bot)) or _blank(bot)
+    p = _path(paths, bot)
+    key = _key(p)
+    with _get_lock(key):
+        h = _load_locked(p, key, bot)
         t = now_iso()
         h["last_heartbeat"] = t
         h["first_op_at"] = h["first_op_at"] or receipt.get("started_at") or t
         st = receipt.get("status")
+        is_error = False
         if st in ("done", "already_done"):
             h["ops_completed"] += 1
             h["recent_finishes"] = (h["recent_finishes"] + [t])[-RECENT:]
         elif st == "refused":
             h["refusals"] += 1
             h["last_error"] = {"at": t, "op_id": receipt.get("op_id"), "error": receipt.get("error")}
+            is_error = True
         elif st == "error":
             h["errors"] += 1
             h["last_error"] = {"at": t, "op_id": receipt.get("op_id"), "error": receipt.get("error")}
-        atomic_write_json(_path(paths, bot), h)
+            is_error = True
+        _dirty.add(key)
+        now_m = time.monotonic()
+        should_flush = (
+            is_error
+            or flush is True
+            or flush is None
+            or (now_m - _last_flush.get(key, 0.0) >= FLUSH_INTERVAL_S)
+        )
+        if should_flush:
+            _flush_locked(p, key, h)
+
+
+def _read_current(paths, bot: str) -> dict:
+    p = _path(paths, bot)
+    key = _key(p)
+    if key in _dirty:
+        with _get_lock(key):
+            if key in _dirty and key in _cache:
+                h = dict(_cache[key])
+                h["recent_finishes"] = list(h.get("recent_finishes") or [])
+                return h
+    return read_json(p) or _blank(bot)
 
 
 def _rates(h) -> tuple:
@@ -73,7 +173,7 @@ def status(paths, registry: dict, cfg: dict) -> dict:
     bots = []
     for letter, row in sorted(registry["letters"].items()):
         for b in row["bots"]:
-            h = read_json(_path(paths, b)) or _blank(b)
+            h = _read_current(paths, b)
             overall, recent = _rates(h)
             trend = "steady"
             if overall and recent > overall * 1.25:

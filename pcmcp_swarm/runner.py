@@ -7,6 +7,7 @@ to their bot, and the bot's intent file makes the re-run idempotent (see bots/co
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import subprocess
@@ -16,30 +17,55 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import health, plans as plans_mod
-from .util import append_jsonl, atomic_write_json, now_iso, read_jsonl
+from .bots.common import dispatch_order
+from .util import append_jsonl_batch, atomic_write_json, now_iso, read_jsonl
 
 BOT_MODULES = {"A": "pcmcp_swarm.bots.bot_a", "B": "pcmcp_swarm.bots.bot_b", "C": "pcmcp_swarm.bots.bot_c",
                "E": "pcmcp_swarm.bots.bot_e", "S": "pcmcp_swarm.bots.bot_s"}
 PKG_PARENT = str(Path(__file__).resolve().parent.parent)
+FLUSH_BATCH = 32
+_BOT_IMPORTS: dict[str, object] = {}
+_BOT_IMPORTS_LOCK = threading.Lock()
 
 
 class NotApproved(Exception):
     pass
 
 
-def call_bot(order: dict) -> dict:
-    """Run one bot program with the stdin/stdout JSON contract."""
-    letter = order["bot"][:1]
-    env = dict(os.environ, PYTHONPATH=PKG_PARENT + os.pathsep + os.environ.get("PYTHONPATH", ""))
-    r = subprocess.run([sys.executable, "-m", BOT_MODULES[letter]], input=json.dumps(order),
-                       capture_output=True, text=True, env=env, cwd=PKG_PARENT, timeout=600)
-    try:
-        return json.loads(r.stdout)
-    except json.JSONDecodeError:
-        return {"schema": "pcmcp.receipt", "schema_version": 1, "op_id": order.get("op_id"), "bot": order.get("bot"),
-                "action": order.get("action"), "mode": order.get("mode"), "status": "error",
-                "error": f"bot crashed (exit {r.returncode}): {r.stderr[-800:]}", "files": [],
-                "started_at": now_iso(), "finished_at": now_iso()}
+def _use_subprocess_bots() -> bool:
+    return os.environ.get("PCMCP_SUBPROCESS_BOTS", "").strip().lower() in ("1", "true", "yes")
+
+
+def _load_bot_module(letter: str):
+    mod = _BOT_IMPORTS.get(letter)
+    if mod is not None:
+        return mod
+    with _BOT_IMPORTS_LOCK:
+        mod = _BOT_IMPORTS.get(letter)
+        if mod is None:
+            mod = importlib.import_module(BOT_MODULES[letter])
+            _BOT_IMPORTS[letter] = mod
+        return mod
+
+
+def call_bot(order: dict, registry: dict | None = None) -> dict:
+    """Dispatch one bot order in-process by default, or via subprocess when PCMCP_SUBPROCESS_BOTS=1."""
+    letter = (order.get("bot") or "")[:1]
+    if _use_subprocess_bots():
+        env = dict(os.environ, PYTHONPATH=PKG_PARENT + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        r = subprocess.run([sys.executable, "-m", BOT_MODULES[letter]], input=json.dumps(order),
+                           capture_output=True, text=True, env=env, cwd=PKG_PARENT, timeout=600)
+        try:
+            return json.loads(r.stdout)
+        except json.JSONDecodeError:
+            return {"schema": "pcmcp.receipt", "schema_version": 1, "op_id": order.get("op_id"), "bot": order.get("bot"),
+                    "action": order.get("action"), "mode": order.get("mode"), "status": "error",
+                    "error": f"bot crashed (exit {r.returncode}): {r.stderr[-800:]}", "files": [],
+                    "started_at": now_iso(), "finished_at": now_iso()}
+    if letter not in BOT_MODULES:
+        return dispatch_order(letter, {}, {}, order, registry=registry)
+    mod = _load_bot_module(letter)
+    return dispatch_order(mod.LETTER, mod.HANDLERS, mod.UNDO_HANDLERS, order, registry=registry)
 
 
 def base_order(paths, cfg, plan, op, mode) -> dict:
@@ -79,28 +105,55 @@ def execute(paths, cfg, registry, plan, dry_run=True, log=print) -> dict:
     receipts, halted = [], None
 
     def run_bot_queue(bot, ops):
+        pending = [op for op in ops if done_state.get(op["op_id"]) != "done"]
+        if not pending:
+            return []
         out = []
-        for op in ops:
-            if done_state.get(op["op_id"]) == "done":
-                continue
+        pending_ops_log = []
+        pending_journal = []
+
+        def flush_buffers():
+            if pending_ops_log:
+                append_jsonl_batch(paths["operations"], pending_ops_log)
+                pending_ops_log.clear()
+            if pending_journal:
+                append_jsonl_batch(jpath, pending_journal)
+                pending_journal.clear()
+
+        if not dry_run:
+            started_at = now_iso()
+            append_jsonl_batch(
+                jpath,
+                [{"event": "started", "op_id": op["op_id"], "bot": bot, "at": started_at} for op in pending],
+            )
+            health.heartbeat(paths, bot, f"op {pending[0]['op_id']}", flush=False)
+
+        for op in pending:
             if not dry_run:
-                append_jsonl(jpath, {"event": "started", "op_id": op["op_id"], "bot": bot, "at": now_iso()})
-                health.heartbeat(paths, bot, f"op {op['op_id']}")
-            rc = call_bot(base_order(paths, cfg, plan, op, mode))
+                health.heartbeat(paths, bot, f"op {op['op_id']}", flush=False)
+            rc = call_bot(base_order(paths, cfg, plan, op, mode), registry=registry)
             out.append(rc)
             if not dry_run:
-                append_jsonl(paths["operations"], dict(rc, plan_hash=h))
                 ok = rc.get("status") in ("done", "already_done")
-                append_jsonl(jpath, {"event": "done" if ok else "failed", "op_id": op["op_id"], "bot": bot,
-                                     "status": rc.get("status"), "at": now_iso()})
-                health.record(paths, rc)
+                pending_ops_log.append(dict(rc, plan_hash=h))
+                pending_journal.append({
+                    "event": "done" if ok else "failed",
+                    "op_id": op["op_id"],
+                    "bot": bot,
+                    "status": rc.get("status"),
+                    "at": now_iso(),
+                })
+                if not ok or crash_after or len(pending_ops_log) >= FLUSH_BATCH:
+                    flush_buffers()
+                health.record(paths, rc, flush=not ok or bool(crash_after))
                 if ok and crash_after:
                     with lock:
                         counter["done"] += 1
                         if counter["done"] >= crash_after:
                             os._exit(137)
         if not dry_run:
-            health.heartbeat(paths, bot, "idle")
+            flush_buffers()
+            health.heartbeat(paths, bot, "idle", flush=True)
         return out
 
     for letter in plans_mod.PHASES:
@@ -142,6 +195,8 @@ def undo(paths, cfg, registry, plan, op_id=None, log=print) -> dict:
     order_ids = [op["op_id"] for op in plan["body"]["operations"]]
     targets = [op_id] if op_id else [i for i in reversed(order_ids) if i in done]
     receipts = []
+    pending_ops_log = []
+    touched_bots = set()
     for oid in targets:
         if oid not in done:
             raise ValueError(f"op {oid} has no completed execute receipt to undo")
@@ -151,14 +206,23 @@ def undo(paths, cfg, registry, plan, op_id=None, log=print) -> dict:
         op = ops_by_id[oid]
         order = base_order(paths, cfg, plan, op, "undo")
         order["undo"] = done[oid]["undo"]
-        rc = call_bot(order)
-        append_jsonl(paths["operations"], dict(rc, plan_hash=h))
-        health.record(paths, rc)
+        rc = call_bot(order, registry=registry)
+        ok = rc.get("status") in ("done", "already_done")
+        pending_ops_log.append(dict(rc, plan_hash=h))
+        touched_bots.add(op["bot"])
+        if not ok or len(pending_ops_log) >= FLUSH_BATCH:
+            append_jsonl_batch(paths["operations"], pending_ops_log)
+            pending_ops_log.clear()
+        health.record(paths, rc, flush=not ok)
         receipts.append(rc)
         log(f"undo {oid} by {op['bot']}: {rc.get('status')} {rc.get('error') or ''}")
-        if rc.get("status") not in ("done", "already_done"):
+        if not ok:
             log("stopping undo at first failure")
             break
+    if pending_ops_log:
+        append_jsonl_batch(paths["operations"], pending_ops_log)
+    for bot in touched_bots:
+        health.flush(paths, bot)
     return {"plan_hash": h, "receipts": receipts}
 
 

@@ -97,6 +97,9 @@ def undo_create_file(order, mode):
     return {"status": "done" if mode != "dry_run" else "would_do", "files": files}
 
 
+HANDLERS = {"create_folder": create_folder, "create_file": create_file}
+UNDO_HANDLERS = {"create_folder": undo_create_folder, "create_file": undo_create_file}
+
+
 if __name__ == "__main__":
-    run(LETTER, {"create_folder": create_folder, "create_file": create_file},
-        {"create_folder": undo_create_folder, "create_file": undo_create_file})
+    run(LETTER, HANDLERS, UNDO_HANDLERS)
