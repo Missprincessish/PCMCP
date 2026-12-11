@@ -79,6 +79,21 @@ def append_jsonl(path, obj) -> None:
             os.fsync(f.fileno())
 
 
+def append_jsonl_many(path, objs) -> None:
+    """Append multiple JSON lines under one lock with a single fsync."""
+    lines = [json.dumps(obj, sort_keys=True, ensure_ascii=False) + "\n" for obj in objs]
+    if not lines:
+        return
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = "".join(lines)
+    with _append_lock:
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+
+
 def read_jsonl(path) -> list:
     p = Path(path)
     if not p.exists():
