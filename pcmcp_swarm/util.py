@@ -116,4 +116,7 @@ def safe_id(s) -> bool:
 
 
 def to_posix_rel(path, root) -> str:
-    return Path(os.path.relpath(path, root)).as_posix()
+    try:
+        return Path(os.path.relpath(path, root)).as_posix()
+    except ValueError:
+        return Path(os.path.abspath(path)).as_posix()
