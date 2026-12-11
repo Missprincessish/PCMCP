@@ -13,9 +13,19 @@ def capture(target: dict, out_path) -> None:
     else:
         rect = "$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds"
     path = str(out_path).replace("'", "''")
-    ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; " + rect + "; "
+    ps = ("$ErrorActionPreference = 'Stop'; "
+          "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+          "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();' "
+          "-Name Win32 -Namespace Pcmcp | Out-Null; "
+          "[void][Pcmcp.Win32]::SetProcessDPIAware(); "
+          + rect + "; "
           "$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; "
           "$g = [System.Drawing.Graphics]::FromImage($bmp); "
+          "try { "
           "$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); "
-          f"$bmp.Save('{path}', [System.Drawing.Imaging.ImageFormat]::Png)")
+          f"$bmp.Save('{path}', [System.Drawing.Imaging.ImageFormat]::Png); "
+          "} finally { "
+          "$g.Dispose(); "
+          "$bmp.Dispose(); "
+          "}")
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, timeout=30)

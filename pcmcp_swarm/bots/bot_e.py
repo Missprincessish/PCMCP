@@ -19,15 +19,16 @@ FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 def _write_zip(dst: Path, members: list):
     tmp = dst.with_name(dst.name + ".pcmcp-tmp")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for arcname, src in sorted(members):
-            info = zipfile.ZipInfo(arcname, date_time=FIXED_TIME)
-            info.external_attr = 0o644 << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
-            with open(src, "rb") as f:
-                z.writestr(info, f.read())
-    with open(tmp, "rb") as f:
-        os.fsync(f.fileno())
+    with open(tmp, "wb") as out:
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for arcname, src in sorted(members):
+                info = zipfile.ZipInfo(arcname, date_time=FIXED_TIME)
+                info.external_attr = 0o644 << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with open(src, "rb") as f:
+                    z.writestr(info, f.read())
+        out.flush()
+        os.fsync(out.fileno())
     os.replace(tmp, dst)
 
 

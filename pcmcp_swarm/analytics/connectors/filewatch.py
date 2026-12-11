@@ -16,7 +16,8 @@ import os
 import re
 import sys
 import time
-from urllib.parse import unquote, urlparse
+import urllib.request
+from urllib.parse import urlparse
 
 from . import Connector, ConnectorError, make_sample, register
 from ..core import observation
@@ -34,12 +35,12 @@ def normalize_folder(raw) -> str:
     # quotes around the path, straight or "smart" (macOS often turns a typed ' into ‘ or ’), in any mix
     s = s.strip().strip("'\"“”‘’`").strip()
     if s.lower().startswith("file://"):
-        s = unquote(urlparse(s).path)
+        parsed = urlparse(s)
+        raw_path = f"//{parsed.netloc}{parsed.path}" if parsed.netloc and parsed.netloc.lower() != "localhost" else parsed.path
+        s = urllib.request.url2pathname(raw_path)
     if "\\" in s and os.sep == "/":
         s = re.sub(r"\\(.)", r"\1", s)          # Terminal drag-and-drop escapes: My\ Folder -> My Folder
     s = os.path.expanduser(s)                   # ~ only: no $VAR expansion (could echo environment values back)
-    if len(s) > 1:
-        s = s.rstrip("/\\") or s
     return os.path.abspath(s) if s else ""
 
 
