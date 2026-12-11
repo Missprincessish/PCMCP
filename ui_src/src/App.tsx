@@ -87,6 +87,8 @@ const navIcons: Record<string, string> = {
   spark: 'M12 2l1.5 6.5L20 12l-6.5 1.5L12 20l-1.5-6.5L4 12l6.5-3.5z',
   lock: 'M6 10h12v10H6zm3 0V7a3 3 0 016 0v3',
   eye: 'M3 12s3-5 9-5 9 5 9 5-3 5-9 5-9-5-9-5zm9 3a3 3 0 100-6 3 3 0 000 6z',
+  panelLeft: 'M4 5a2 2 0 012-2h12a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm5-2v18',
+  panelRight: 'M4 5a2 2 0 012-2h12a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm11-2v18',
 }
 
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -279,7 +281,42 @@ function EmptyState({ title = 'Nothing here yet', text = 'Connect a source to fi
 function Professional(p: ProfessionalProps) {
   const live = useLive()
   const [activeNav, setActiveNav] = useState('Overview')
-  useEffect(() => { const h = (e: any) => { p.setView(e.detail); p.setSelectedTerritory(null); setActiveNav('Overview') }; window.addEventListener('pcmcp-go', h); return () => window.removeEventListener('pcmcp-go', h) })  // eslint-disable-line
+  const [isCompactIntel, setIsCompactIntel] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 1099px)').matches)
+  const [isMobileNav, setIsMobileNav] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches)
+  const [intelDrawerOpen, setIntelDrawerOpen] = useState(false)
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false)
+
+  useEffect(() => {
+    const mqIntel = window.matchMedia('(max-width: 1099px)')
+    const mqNav = window.matchMedia('(max-width: 767px)')
+    const sync = () => {
+      setIsCompactIntel(mqIntel.matches)
+      setIsMobileNav(mqNav.matches)
+      if (!mqIntel.matches) setIntelDrawerOpen(false)
+      if (!mqNav.matches) setSidebarDrawerOpen(false)
+    }
+    sync()
+    mqIntel.addEventListener('change', sync)
+    mqNav.addEventListener('change', sync)
+    return () => {
+      mqIntel.removeEventListener('change', sync)
+      mqNav.removeEventListener('change', sync)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!sidebarDrawerOpen && !intelDrawerOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSidebarDrawerOpen(false)
+        setIntelDrawerOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [sidebarDrawerOpen, intelDrawerOpen])
+
+  useEffect(() => { const h = (e: any) => { p.setView(e.detail); p.setSelectedTerritory(null); setActiveNav('Overview'); setSidebarDrawerOpen(false) }; window.addEventListener('pcmcp-go', h); return () => window.removeEventListener('pcmcp-go', h) })  // eslint-disable-line
   useEffect(() => { const h = (e: any) => { const t = territories.find(x => x.id === e.detail); if (t) selectNav(t.proName) }; window.addEventListener('pcmcp-territory', h); return () => window.removeEventListener('pcmcp-territory', h) })  // eslint-disable-line
   const [expandedWidget, setExpandedWidget] = useState<string | null>(null)
   const [hiddenWidgets, setHiddenWidgets] = useState<string[]>([])
@@ -295,6 +332,7 @@ function Professional(p: ProfessionalProps) {
   ]
 
   const selectNav = (name: string) => {
+    setSidebarDrawerOpen(false)
     if (name === 'Overview') { p.setView('overview'); setActiveNav(name); p.setSelectedTerritory(null); return }
     if (name === 'Custom Dashboards') { p.setView('dashboards'); setActiveNav(name); p.setSelectedTerritory(null); return }
     const territory = territories.find(t => t.proName === name)
@@ -306,10 +344,37 @@ function Professional(p: ProfessionalProps) {
     }
   }
 
+  const toggleSidebar = () => {
+    if (isMobileNav) {
+      setSidebarDrawerOpen(v => !v)
+      setIntelDrawerOpen(false)
+    } else {
+      p.setSidebarOpen(!p.sidebarOpen)
+    }
+  }
+
+  const toggleIntel = () => {
+    if (isCompactIntel) {
+      setIntelDrawerOpen(v => !v)
+      setSidebarDrawerOpen(false)
+    } else {
+      p.setIntelOpen(!p.intelOpen)
+    }
+  }
+
+  const closeDrawers = () => {
+    setSidebarDrawerOpen(false)
+    setIntelDrawerOpen(false)
+  }
+
+  const sidebarExpanded = isMobileNav ? sidebarDrawerOpen : p.sidebarOpen
+  const intelExpanded = isCompactIntel ? intelDrawerOpen : p.intelOpen
+  const hasOpenDrawer = (isMobileNav && sidebarDrawerOpen) || (isCompactIntel && intelDrawerOpen)
+
   return (
-    <div className={`pro-shell ${!p.sidebarOpen ? 'sidebar-collapsed' : ''} ${!p.intelOpen ? 'intel-collapsed' : ''} `}>
+    <div className={`pro-shell ${!p.sidebarOpen && !isMobileNav ? 'sidebar-collapsed' : ''} ${!p.intelOpen && !isCompactIntel ? 'intel-collapsed' : ''} ${hasOpenDrawer ? 'has-drawer-open' : ''}`}>
       <header className="pro-topbar">
-        <button className="brand" onClick={() => { p.setView('overview'); setActiveNav('Overview') }}><Logo /><BrandCopy /></button>
+        <button className="brand" onClick={() => { p.setView('overview'); p.setSelectedTerritory(null); setActiveNav('Overview'); closeDrawers() }}><Logo /><BrandCopy /></button>
           <div className="mode-brand-group"><ModeSwitch mode="professional" setMode={p.setMode} /><span className="demo-data-badge">{live.status === 'paired' ? `REAL DATA ONLY · ${live.liveCount} LIVE` : 'REAL DATA ONLY · NOT CONNECTED'}</span></div>
         <div className="top-actions">
           <div className={`global-search ${p.searchOpen ? 'open' : ''}`}><Icon name="search" size={16} /><input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onFocus={() => p.setSearchOpen(true)} onClick={()=>p.setSearchOpen(true)} placeholder="Search analytics, services, actions..." /><kbd>⌘ K</kbd>{p.searchOpen&&<SearchResults query={searchQuery} select={(name)=>{selectNav(name);setSearchQuery('');p.setSearchOpen(false)}} openSystem={(view)=>{p.setView(view);setSearchQuery('');p.setSearchOpen(false)}}/>}</div>
@@ -317,13 +382,17 @@ function Professional(p: ProfessionalProps) {
             <option>7 days</option><option>30 days</option><option>90 days</option><option>12 months</option>
           </select>
           <div className="sync-status"><i /> {live.liveCount} live</div>
+          <button type="button" className={`icon-button panel-toggle ${sidebarExpanded ? 'panel-active' : ''}`} onClick={toggleSidebar} aria-label="Toggle Left Sidebar" aria-expanded={sidebarExpanded} title="Toggle Left Sidebar"><Icon name="panelLeft" size={16} /></button>
+          <button type="button" className={`icon-button panel-toggle ${intelExpanded ? 'panel-active' : ''}`} onClick={toggleIntel} aria-label="Toggle Signal Center" aria-expanded={intelExpanded} title="Toggle Signal Center"><Icon name="panelRight" size={16} /></button>
           <div className="top-menu-wrap"><button className={`icon-button ${unread?'has-dot':''}`} onClick={()=>{p.setNotificationOpen(!p.notificationOpen);p.setProfileOpen(false)}} aria-label="Notifications"><Icon name="bell" /></button>{p.notificationOpen&&<NotificationMenu unread={unread} markRead={()=>{ if (newest) setSeenAt(newest) }} openModal={p.openModal}/>}</div>
           <div className="top-menu-wrap"><button className="avatar small" onClick={()=>{p.setProfileOpen(!p.profileOpen);p.setNotificationOpen(false)}}>YOU</button>{p.profileOpen&&<ProfileMenu openModal={p.openModal} close={()=>p.setProfileOpen(false)} connectionCount={p.connectedIds.length}/>}</div>
         </div>
       </header>
 
-      <aside className="pro-sidebar">
-        <button className="collapse-button" onClick={() => p.setSidebarOpen(!p.sidebarOpen)} aria-label="Collapse sidebar">‹</button>
+      {hasOpenDrawer && <div className="drawer-backdrop" onClick={closeDrawers} aria-hidden="true" />}
+
+      <aside className={`pro-sidebar ${isMobileNav && sidebarDrawerOpen ? 'drawer-open' : ''}`}>
+        <button className="collapse-button" onClick={toggleSidebar} aria-label={isMobileNav ? 'Close sidebar' : 'Collapse sidebar'}>{isMobileNav ? '×' : '‹'}</button>
         <nav>
           <span className="nav-label">COMMAND CENTER</span>
           {proNav.map(([name, icon], index) => {
@@ -332,9 +401,9 @@ function Professional(p: ProfessionalProps) {
             return <button key={name} className={`${activeNav === name && !['privacy','settings','connections'].includes(p.view) ? 'active' : ''} ${disconnected ? 'demo-disconnected' : ''} `} onClick={() => selectNav(name)} title={name}><Icon name={icon} /><span>{name}</span>{disconnected && <small>DEMO</small>}</button>
           })}
           <span className="nav-label lower">SYSTEM</span>
-          <button onClick={() => p.setView('connections')} className={p.view === 'connections' ? 'active' : ''}><Icon name="plug" /><span>Add Connection</span><b>+</b></button>
-          <button onClick={() => p.setView('privacy')} className={p.view === 'privacy' ? 'active' : ''}><Icon name="shield" /><span>Privacy & Permissions</span></button>
-          <button onClick={() => p.setView('settings')} className={p.view === 'settings' ? 'active' : ''}><Icon name="gear" /><span>Settings</span></button>
+          <button onClick={() => { p.setView('connections'); setSidebarDrawerOpen(false) }} className={p.view === 'connections' ? 'active' : ''}><Icon name="plug" /><span>Add Connection</span><b>+</b></button>
+          <button onClick={() => { p.setView('privacy'); setSidebarDrawerOpen(false) }} className={p.view === 'privacy' ? 'active' : ''}><Icon name="shield" /><span>Privacy & Permissions</span></button>
+          <button onClick={() => { p.setView('settings'); setSidebarDrawerOpen(false) }} className={p.view === 'settings' ? 'active' : ''}><Icon name="gear" /><span>Settings</span></button>
         </nav>
         <div className="sidebar-usage"><span>LIVE SOURCES</span><strong>{live.liveCount} <em>/ {ALL_TERRITORIES().length}</em></strong><div><i style={{ width: `${(live.liveCount/ALL_TERRITORIES().length)*100}%` }} /></div><small>pages with a source reading right now</small></div>
       </aside>
@@ -353,8 +422,8 @@ function Professional(p: ProfessionalProps) {
         {p.view === 'settings' && <Settings notify={p.notify} />}
       </main>
 
-      <aside className="intel-panel">
-        <button className="intel-toggle" onClick={() => p.setIntelOpen(!p.intelOpen)}>{p.intelOpen ? '›' : '‹'}</button>
+      <aside className={`intel-panel ${isCompactIntel && intelDrawerOpen ? 'drawer-open' : ''}`}>
+        <button className="intel-toggle" onClick={toggleIntel} aria-label={isCompactIntel ? 'Close Signal Center' : 'Toggle Signal Center'}>{isCompactIntel ? '×' : (p.intelOpen ? '›' : '‹')}</button>
         <div className="intel-content">
           <div className="panel-heading"><div><small>FROM YOUR PCMCP</small><h3>Signal Center</h3></div><span className="live-pulse">{live.status === 'paired' ? 'LIVE' : 'OFFLINE'}</span></div>
           <section className="intel-section"><div className="section-title"><span>READING NOW</span><b>{live.liveCount}</b></div>
@@ -464,7 +533,7 @@ function ConnectionManager({ notify, openModal }: { notify: (s: string) => void;
   const shq=(x:string)=>"'"+x.replace(/'/g,"'\\''")+"'"
   const mcpCmd=`${(document.querySelector('meta[name="pcmcp-start"]') as HTMLMetaElement|null)?.content?.split(' -m ')[0]||'python3'} -m pcmcp_swarm analytics add mcp ${shq(endpoint.trim()||'My MCP server')} --params '{"argv":["npx","-y","<server package>"],"tool":"<read-only tool name>","mappings":[{"metric":"<metric name>","path":"<path in the JSON result>"}]}'`
   const testCustom=async()=>{try{await navigator.clipboard.writeText(mcpCmd);notify('Command copied. MCP servers start a program on this computer, so they are added from Terminal, never from a web page.')}catch{notify('Select the command and copy it.')}}
-  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / CONNECTIONS · REAL DATA ONLY</span><h1>Add Connection</h1><p>Connect a real source, choose what to track, then read it. A new connection shows LIVE only after "Save choices and read now" (or Read now) has worked once.</p></div><button className="primary-button" onClick={() => setCustomOpen(!customOpen)}>+ Custom MCP server</button></div><LiveStatusBar openModal={openModal} notify={notify} />{live.status === 'paired' && !live.manage && <p className="real-note">This page can only look right now. Press "Allow adding connections" above to add one.</p>}<WatchRules notify={notify} />{customOpen && <div className="custom-connection" style={{display:'grid',gap:8}}><div><span>CUSTOM MCP SERVER · READ-ONLY</span><p className="real-note">An MCP server is a program PCMCP starts on this computer, so for safety it is added from Terminal, never from a web page. Name it here, copy the command, fill in the server's package and one read-only tool, and run it. It then appears on this page. Known servers: {`${(live as any).presets||'filesystem, github, youtube'}`}.</p><input value={endpoint} onChange={e=>setEndpoint(e.target.value)} placeholder="Name, e.g. My analytics MCP" /></div><code style={{fontSize:11,wordBreak:'break-all',userSelect:'all',padding:'6px 8px',background:'#0b100c'}}>{mcpCmd}</code><button className="primary-button" onClick={testCustom}>Copy command</button></div>}<div className="connection-grid">{territories.map(t=>{const conn=live.connectionFor(t.id);const connectable=!!LIVE_MAP[t.id];const kind=MULTI_MAP[t.id]?(live.liveFor(t.id)?'tracking':conn?pillFor(conn):'notconnected'):t.id==='files'?(live.connections.some(c=>c.type==='files'&&pillFor(c)==='tracking')?'tracking':live.connections.some(c=>c.type==='files')?pillFor(live.connections.find(c=>c.type==='files')):'notconnected'):conn?pillFor(conn):connectable?'notconnected':'noconnector';return <article className={`connection-card ${conn?'connected':'disconnected'} state-${kind}`} data-card-state={kind} key={t.id}><header><div className="service-glyph" style={{'--accent':t.accent} as React.CSSProperties}><Icon name={t.id==='files'?'folder':t.id==='developer'?'code':t.id==='ai'?'bot':t.id==='youtube'?'play':t.id==='ads'?'target':t.id==='github'?'github':t.id==='system'?'pulse':'chart'} /></div><StatusPill kind={kind as any} /></header><h3>{t.proName}</h3><p>{conn?'Real readings from your own PCMCP.':connectable?LIVE_MAP[t.id].blurb:MULTI_MAP[t.id]?'Connect your own accounts or a CSV export on this page.':'No real data source exists for this page yet.'}</p><LiveCardBlock territory={t.id} name={t.proName} openModal={openModal} notify={notify} /></article>})}</div></div>
+  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / CONNECTIONS · REAL DATA ONLY</span><h1>Add Connection</h1><p>Connect a real source, choose what to track, then read it. A new connection shows LIVE only after "Save choices and read now" (or Read now) has worked once.</p></div><button className="primary-button" onClick={() => setCustomOpen(!customOpen)}>+ Custom MCP server</button></div><LiveStatusBar openModal={openModal} notify={notify} />{live.status === 'paired' && !live.manage && <p className="real-note">This page can only look right now. Press "Allow adding connections" above to add one.</p>}<WatchRules notify={notify} />{customOpen && <div className="custom-connection" style={{display:'grid',gap:8}}><div><span>CUSTOM MCP SERVER · READ-ONLY</span><p className="real-note">An MCP server is a program PCMCP starts on this computer, so for safety it is added from Terminal, never from a web page. Name it here, copy the command, fill in the server's package and one read-only tool, and run it. It then appears on this page. Known servers: {`${(live as any).presets||'filesystem, github, youtube'}`}.</p><input value={endpoint} onChange={e=>setEndpoint(e.target.value)} placeholder="Name, e.g. My analytics MCP" /></div><code style={{fontSize:11,wordBreak:'break-all',userSelect:'all',padding:'6px 8px',background:'#0b100c'}}>{mcpCmd}</code><button className="primary-button" onClick={testCustom}>Copy command</button></div>}<div className="connection-grid">{territories.map(t=>{const conn=live.connectionFor(t.id);const connectable=!!LIVE_MAP[t.id];const kind=MULTI_MAP[t.id]?(live.liveFor(t.id)?'tracking':conn?pillFor(conn):'notconnected'):t.id==='files'?(live.connections.some(c=>c.type==='files'&&pillFor(c)==='tracking')?'tracking':live.connections.some(c=>c.type==='files')?pillFor(live.connections.find(c=>c.type==='files')):'notconnected'):conn?pillFor(conn):connectable?'notconnected':'noconnector';return <article className={`connection-card ${conn?'connected':'disconnected'} state-${kind}`} data-card-state={kind} key={t.id}><header><div className="service-glyph" style={{'--accent':t.accent} as React.CSSProperties}><Icon name={t.id==='files'?'folder':t.id==='developer'?'code':t.id==='ai'?'bot':t.id==='youtube'?'play':t.id==='ads'?'target':t.id==='github'?'github':t.id==='system'?'pulse':'chart'} /></div><StatusPill kind={kind as any} /></header><h3>{t.proName}</h3><p>{conn?'Real readings from your own PCMCP.':connectable?LIVE_MAP[t.id].blurb:MULTI_MAP[t.id]?'Connect your own accounts or a CSV export on this page.':'No real data source exists for this page yet.'}</p><LiveCardBlock territory={t.id} name={t.proName} openModal={openModal} notify={notify} showBlurb={false} /></article>})}</div></div>
 }
 
 type SavedDashboard = { id:string; name:string; description:string; widgets:string[]; updated:string }
@@ -497,7 +566,7 @@ function PrivacyDashboard({ notify, openModal , showDemo}: { notify: (s: string)
   const L = useLive()
   return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / PRIVACY</span><h1>Privacy & permissions</h1><p>Your data boundaries are visible, explicit, and always under your control.</p></div><button className="secondary-button" onClick={()=>{if(L.status!=='paired'||!L.privacy){notify('Allow this page into PCMCP first. The report only contains real readings.');return}downloadDemoFile('pcmcp-privacy-report.json',{generated:new Date().toISOString(),source:'your own PCMCP, read now',privacy:L.privacy});notify('Privacy report downloaded')}}>Download privacy report</button></div><div className="privacy-hero"><Icon name="shield" size={28}/><div><strong>Your analytics stay yours</strong><p>PCMCP has no destructive permissions. Nothing is deleted, purchased, published, or modified without a separate confirmation.</p></div><span>PROTECTED</span></div><LivePrivacy /><div className="privacy-grid"><PrivacyCard title="Locally collected data" detail="Readings PCMCP stored on this computer" amount={L.status==='paired'&&L.privacy?`${L.privacy.local_data?.stored_samples ?? 0} values`:'not paired'} enabled={L.status==='paired'}/><PrivacyCard title="External service data" detail="Connections that read from an online service with your own key or public data (everything except this computer, folders, CSV files and deja)" amount={L.status==='paired'?`${L.connections.filter(c=>!['local','files','csv','deja'].includes(c.type)).length} sources`:'not paired'} enabled={L.status==='paired'&&L.connections.some(c=>!['local','files','csv','deja'].includes(c.type))}/>{L.status==='paired'&&L.privacy?.reporting
   ?<PrivacyCard title="PCMCP usage reporting" detail={L.privacy.reporting.env_off?'Forced off on this computer':L.privacy.reporting.destination_configured?'One small report per day of use (fields listed below). Pseudonymous, not anonymous.':'No reporting destination in this build, so nothing is sent. Fields listed below.'} amount={L.privacy.reporting.active?((L.privacy.reporting.choice==null?'On by default':'On')+(L.privacy.reporting.destination_configured?'':' · nothing sent yet')):L.privacy.reporting.choice==='off'?'Off':'On by default'} enabled={!!L.privacy.reporting.active} setEnabled={L.manage&&!L.privacy.reporting.env_off?(v)=>{L.setReporting(v?'on':'off').then(()=>notify(v?'Usage reporting on':'Usage reporting off')).catch((e:any)=>notify('Could not change it: '+(e?.message||'refused')))}:undefined}/>
-  :<PrivacyCard title="PCMCP usage reporting" detail="Connect this page to PCMCP to see whether usage reporting is on and to switch it." amount="not connected" enabled={false}/>}<PrivacyCard title="Shared with developers" detail={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'One small usage report per day (fields listed below). Never your analytics content or account IDs':'No analytics content or account identifiers'} amount={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'Usage report only':'Nothing'} enabled={!!(L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured)}/></div><section className="permission-table"><header><div><span>ACTIVE PERMISSIONS</span><h3>Source-level access</h3></div><small>From your own PCMCP</small></header>{L.status==='paired'&&L.connections.length>0?L.connections.map(c=><div key={c.id}><span className="service-glyph">{String(c.label||c.type).charAt(0).toUpperCase()}</span><b>{c.label||c.type}</b><em>Read-only connector</em><small>{c.enabled?'Reading':'Paused'}</small><button onClick={()=>openModal({live:true,eyebrow:'PERMISSION REVIEW · YOUR PCMCP',title:`${c.label||c.type} access`,content:<EvidenceDetail source={`${c.label||c.type} (${c.type})`} metric="Metrics selected" value={String(c.metrics.length)} recommendation={`This connection only reads. Last read: ${ago(c.last_collected)}. Disconnect it any time from Add Connection.`}/>})}>Review</button></div>):<div><b>No connections yet</b><small>Add a connection to see its access here.</small></div>}</section></div>
+  :<PrivacyCard title="PCMCP usage reporting" detail="Connect this page to PCMCP to see whether usage reporting is on and to switch it." amount="not connected" enabled={false}/>}<PrivacyCard title="Shared with developers" detail={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'One small usage report per day (fields listed below). Never your analytics content or account IDs':'No analytics content or account identifiers'} amount={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'Usage report only':'Nothing'} enabled={!!(L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured)}/></div><section className="permission-table"><header><div><span>ACTIVE PERMISSIONS</span><h3>Source-level access</h3></div><small>From your own PCMCP</small></header>{L.status==='paired'&&L.connections.length>0?L.connections.map(c=><div key={c.id}><span className="service-glyph">{String(c.label||c.type).charAt(0).toUpperCase()}</span><b>{c.label||c.type}</b><em>Read-only connector</em><small>{c.enabled?'Reading':'Paused'}</small><button onClick={()=>openModal({live:true,eyebrow:'PERMISSION REVIEW · YOUR PCMCP',title:`${c.label||c.type} access`,content:<EvidenceDetail source={`${c.label||c.type} (${c.type})`} metric="Metrics selected" value={String(c.metrics.length)} recommendation={`This connection only reads. Last read: ${ago(c.last_collected)}. Disconnect it any time from Add Connection.`}/>})}>Review</button></div>):<div className="permission-empty"><b>No connections yet</b><small>Add a connection to see its access here.</small></div>}</section></div>
 }
 
 function PrivacyCard({ title, detail, amount, enabled, setEnabled }: { title: string; detail: string; amount: string; enabled: boolean; setEnabled?: (v:boolean)=>void }) {
