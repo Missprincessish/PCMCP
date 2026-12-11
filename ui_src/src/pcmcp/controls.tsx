@@ -1,0 +1,70 @@
+import type { ReactNode } from 'react'
+
+type ToggleSwitchLabelProps =
+  | { label: string; labelledBy?: never }
+  | { label?: never; labelledBy: string }
+
+export type ToggleSwitchProps = ToggleSwitchLabelProps & {
+  checked: boolean
+  onChange?: (next: boolean) => void
+  disabled?: boolean
+  className?: string
+  id?: string
+}
+
+export function ToggleSwitch({
+  checked,
+  onChange,
+  disabled,
+  className,
+  id,
+  label,
+  labelledBy,
+}: ToggleSwitchProps) {
+  return (
+    <button
+      type="button"
+      id={id}
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      aria-labelledby={labelledBy}
+      className={`toggle${checked ? ' on' : ''}${className ? ` ${className}` : ''}`}
+      disabled={disabled}
+      onClick={() => onChange?.(!checked)}
+    >
+      <i aria-hidden="true" />
+    </button>
+  )
+}
+
+export type DisclosureButtonProps = {
+  label: string
+  expanded: boolean
+  controlsId: string
+  onClick: () => void
+  className?: string
+  children: ReactNode
+}
+
+export function DisclosureButton({
+  label,
+  expanded,
+  controlsId,
+  onClick,
+  className,
+  children,
+}: DisclosureButtonProps) {
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label={label}
+      aria-expanded={expanded}
+      aria-controls={controlsId}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  )
+}
