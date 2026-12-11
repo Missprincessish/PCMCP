@@ -349,7 +349,50 @@ def _run(tmp: Path, with_shot: bool):
     check("gmail adapter returns rings with sender + subject", [r["sender"] for r in rings] == ["owner@example.com", "spam@evil.test"])
     check("unexpected gmail sender is rejected", g.sender_allowed("owner@example.com") and not g.sender_allowed("spam@evil.test"))
 
-    # ---- 13. optional real screenshot ----
+    # ---- 13. MCP gate refusal messages ----
+    from pcmcp_swarm import mcp_server
+    prev_cfg_env = os.environ.get("PCMCP_CONFIG")
+    os.environ["PCMCP_CONFIG"] = str(cfgfile)
+    try:
+        def mcp_call(name, arguments=None):
+            return mcp_server.handle({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments or {}},
+            })["result"]
+
+        outside = tmp / "outside_mcp_root"
+        outside.mkdir(exist_ok=True)
+        outside_real = os.path.realpath(outside)
+        r_scan = mcp_call("swarm_scan", {"root": str(outside)})
+        t_scan = r_scan["content"][0]["text"]
+        check("mcp swarm_scan refusal names config path, allowed_roots, CLI command, no doubled prefix, no secrets",
+              r_scan.get("isError") and t_scan.startswith("REFUSED: ")
+              and "refused:" not in t_scan[len("REFUSED: "):].lower()
+              and str(cfgfile) in t_scan and os.path.realpath(drive) in t_scan
+              and f"pcmcp init --allow-root {outside_real}" in t_scan
+              and trigger not in t_scan and secret not in t_scan, t_scan)
+
+        for tool_name, tool_args, flag in (
+            ("swarm_execute", {"ref": plan["plan_hash"][:12], "for_real": True}, "allow_real_execution"),
+            ("swarm_approve", {"ref": plan["plan_hash"][:12]}, "allow_approval"),
+            ("swarm_screenshot", {"target": "full"}, "allow_screenshots"),
+            ("analytics_summary", {}, "allow_analytics_read"),
+        ):
+            rr = mcp_call(tool_name, tool_args)
+            tt = rr["content"][0]["text"]
+            check(f"mcp {tool_name} refusal names mcp.{flag}, config path, recovery JSON, no doubled prefix, no secrets",
+                  rr.get("isError") and tt.startswith("REFUSED: ")
+                  and "refused:" not in tt[len("REFUSED: "):].lower()
+                  and f"mcp.{flag}" in tt and str(cfgfile) in tt
+                  and f'"mcp": {{"{flag}": true}}' in tt
+                  and trigger not in tt and secret not in tt, tt)
+    finally:
+        if prev_cfg_env is None:
+            os.environ.pop("PCMCP_CONFIG", None)
+        else:
+            os.environ["PCMCP_CONFIG"] = prev_cfg_env
+
+    # ---- 14. optional real screenshot ----
     if with_shot:
         from pcmcp_swarm.checkin.handler import take_screenshot
         rec, att = take_screenshot(paths, cfg, reg, {"type": "full"}, "selftest-shot")
