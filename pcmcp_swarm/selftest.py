@@ -355,6 +355,136 @@ def _run(tmp: Path, with_shot: bool):
         rec, att = take_screenshot(paths, cfg, reg, {"type": "full"}, "selftest-shot")
         check("real screenshot captured and hashed", rec["status"] == "done" and rec["sha256"], rec)
 
+    # ---- 14. Fresh-install MCP stdio bootstrap, --allow-root, --config, and idempotency ----
+    def mcp_exchange(extra_args, reqs, env_override):
+        payload = "\n".join(json.dumps(r) for r in reqs) + ("\n" if reqs else "")
+        r = subprocess.run(
+            [sys.executable, "-m", "pcmcp_swarm", "mcp", *extra_args],
+            input=payload, capture_output=True, text=True, env=env_override,
+            cwd=str(Path(__file__).resolve().parent.parent), timeout=20,
+        )
+        lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        parsed, parse_ok = [], True
+        for ln in lines:
+            try:
+                obj = json.loads(ln)
+                if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0":
+                    parse_ok = False
+                parsed.append(obj)
+            except json.JSONDecodeError:
+                parse_ok = False
+        by_id = {m["id"]: m for m in parsed if "id" in m}
+        return r, parsed, by_id, parse_ok
+
+    fresh_dir = tmp / "mcp_fresh"
+    fresh_dir.mkdir(parents=True, exist_ok=True)
+    fresh_env = dict(os.environ, PCMCP_CONFIG=str(fresh_dir / "config.json"), PCMCP_TELEMETRY="0")
+    bare_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "selftest", "version": "0"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "swarm_status", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "swarm_meter", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "swarm_plan_list", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "pcmcp://registry"}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "swarm_scan", "arguments": {"root": str(tmp)}}},
+    ]
+    r_empty, parsed_empty, _, ok_empty = mcp_exchange([], [], fresh_env)
+    check("fresh mcp startup produces zero stdout pollution",
+          r_empty.returncode == 0 and parsed_empty == [] and ok_empty and r_empty.stdout == "")
+    check("fresh mcp bootstraps registry.json and REGISTRY_KEY.md without config.json or checkin_secret",
+          (fresh_dir / "data" / "registry.json").is_file()
+          and (fresh_dir / "data" / "REGISTRY_KEY.md").is_file()
+          and not (fresh_dir / "config.json").exists()
+          and not (fresh_dir / "checkin_secret").exists())
+    r_bare, _, bare_by_id, bare_ok = mcp_exchange([], bare_reqs, fresh_env)
+    check("bare fresh mcp serves status, meter, plan_list, and pcmcp://registry cleanly",
+          r_bare.returncode == 0 and bare_ok
+          and not bare_by_id[2]["result"].get("isError")
+          and not bare_by_id[3]["result"].get("isError")
+          and not bare_by_id[4]["result"].get("isError")
+          and "PCMCP Registry Key" in bare_by_id[5]["result"]["contents"][0]["text"])
+    scan_refusal = bare_by_id[6]["result"]["content"][0]["text"]
+    check("bare fresh mcp refuses swarm_scan with --allow-root and init guidance",
+          bare_by_id[6]["result"].get("isError") is True
+          and "REFUSED" in scan_refusal
+          and "--allow-root" in scan_refusal
+          and "pcmcp init --allow-root" in scan_refusal)
+
+    # Fresh install with --allow-root: scan + dry-run execute work; outside path and symlink escape refused; gates stay off.
+    fresh_root_cfg = tmp / "mcp_fresh_root"
+    fresh_root_cfg.mkdir(parents=True, exist_ok=True)
+    scan_dir = tmp / "mcp_scan_allowed"
+    scan_dir.mkdir(parents=True, exist_ok=True)
+    (scan_dir / "note.txt").write_text("hello mcp", encoding="utf-8")
+    outside_dir = tmp / "mcp_scan_outside"
+    outside_dir.mkdir(parents=True, exist_ok=True)
+    (outside_dir / "secret.txt").write_text("outside", encoding="utf-8")
+    symlink_escape = scan_dir / "escape_link"
+    try:
+        symlink_escape.symlink_to(outside_dir)
+        has_symlink = True
+    except OSError:
+        has_symlink = False
+
+    fresh_root_env = dict(os.environ, PCMCP_CONFIG=str(fresh_root_cfg / "config.json"), PCMCP_TELEMETRY="0")
+    root_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "swarm_scan", "arguments": {"root": str(scan_dir)}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "swarm_execute", "arguments": {"ref": "latest"}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "swarm_scan", "arguments": {"root": str(outside_dir)}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "swarm_approve", "arguments": {"ref": "latest"}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "swarm_execute", "arguments": {"ref": "latest", "for_real": True}}},
+    ]
+    if has_symlink:
+        root_reqs.append({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "swarm_scan", "arguments": {"root": str(symlink_escape)}}})
+    r_root, _, root_by_id, root_ok = mcp_exchange(["--allow-root", str(scan_dir)], root_reqs, fresh_root_env)
+    check("fresh mcp --allow-root allows swarm_scan and dry-run swarm_execute",
+          r_root.returncode == 0 and root_ok
+          and not root_by_id[1]["result"].get("isError")
+          and "PROPOSED" in root_by_id[1]["result"]["content"][0]["text"]
+          and not root_by_id[2]["result"].get("isError")
+          and "DRY RUN" in root_by_id[2]["result"]["content"][0]["text"]
+          and not (fresh_root_cfg / "config.json").exists())
+    outside_ok = (root_by_id[3]["result"].get("isError") is True
+                  and "REFUSED" in root_by_id[3]["result"]["content"][0]["text"])
+    if has_symlink:
+        outside_ok = outside_ok and (root_by_id[6]["result"].get("isError") is True
+                                     and "REFUSED" in root_by_id[6]["result"]["content"][0]["text"])
+    check("fresh mcp --allow-root refuses outside paths and symlink escapes", outside_ok)
+    check("fresh mcp --allow-root keeps approve and for_real execute gates disabled",
+          root_by_id[4]["result"].get("isError") is True and "REFUSED" in root_by_id[4]["result"]["content"][0]["text"]
+          and root_by_id[5]["result"].get("isError") is True and "REFUSED" in root_by_id[5]["result"]["content"][0]["text"])
+
+    # --config forwarding on `pcmcp mcp --config /custom/config.json` and existing workspace preservation.
+    custom_dir = tmp / "mcp_custom_cfg"
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    custom_cfg_path = custom_dir / "config.json"
+    custom_data_dir = custom_dir / "custom_data"
+    custom_cfg_data = {"data_dir": str(custom_data_dir), "allowed_roots": [str(scan_dir)], "fleet": {"A": 2, "B": 1, "C": 1, "E": 1, "S": 1}}
+    atomic_write_json(custom_cfg_path, custom_cfg_data)
+    custom_reg = reg_mod.build(custom_cfg_data["fleet"])
+    custom_reg["generated_at"] = "2020-01-01T00:00:00.000000Z"
+    reg_mod.save(custom_data_dir / "registry.json", custom_reg)
+    cfg_before = custom_cfg_path.read_bytes()
+    reg_before = (custom_data_dir / "registry.json").read_bytes()
+    wrong_env = dict(os.environ, PCMCP_CONFIG=str(tmp / "should_not_be_used" / "config.json"), PCMCP_TELEMETRY="0")
+    custom_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "swarm_status", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "swarm_scan", "arguments": {"root": str(outside_dir)}}},
+    ]
+    r_cust, _, cust_by_id, cust_ok = mcp_exchange(
+        ["--config", str(custom_cfg_path), "--allow-root", str(outside_dir)], custom_reqs, wrong_env
+    )
+    cust_status = json.loads(cust_by_id[1]["result"]["content"][0]["text"]) if cust_ok and 1 in cust_by_id else {}
+    bot_names = {b["bot"] for b in cust_status.get("bots", [])}
+    check("pcmcp mcp --config uses custom config and unions --allow-root in memory",
+          r_cust.returncode == 0 and cust_ok
+          and {"A", "A1", "B"} <= bot_names
+          and not cust_by_id[2]["result"].get("isError")
+          and not (tmp / "should_not_be_used").exists())
+    check("existing registry.json and config.json remain unchanged on disk",
+          custom_cfg_path.read_bytes() == cfg_before
+          and (custom_data_dir / "registry.json").read_bytes() == reg_before)
+
 
 if __name__ == "__main__":
     main()

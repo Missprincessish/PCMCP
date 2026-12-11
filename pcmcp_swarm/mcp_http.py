@@ -127,7 +127,9 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
     return Handler
 
 
-def serve_http(host: str = "127.0.0.1", port: int = 8765, extra_hosts=(), extra_origins=()) -> int:
+def serve_http(host: str = "127.0.0.1", port: int = 8765, extra_hosts=(), extra_origins=(),
+               config_path: str | None = None, allow_roots=()) -> int:
+    mcp_server.configure(config_path=config_path, allow_roots=allow_roots)
     token = os.environ.get("PCMCP_HTTP_TOKEN") or ""
     generated = False
     if not token:
