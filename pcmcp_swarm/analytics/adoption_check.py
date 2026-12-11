@@ -1,8 +1,8 @@
-"""Adoption report + telemetry-off proof:  python3 -m pcmcp_swarm.analytics.adoption_check
+"""Adoption report + DO_NOT_TRACK=1 network-guard proof:  python3 -m pcmcp_swarm.analytics.adoption_check
 
 1. The adoption report is built from stored samples collected through the real engine from a local FIXTURE
    (a stand-in for pypistats/GitHub, NOT the real services) and checked for the spec's counting rules.
-2. With defaults (telemetry never enabled), the CLI commands run in a subprocess whose sockets are guarded:
+2. With DO_NOT_TRACK=1, the CLI commands and usage reporting run in a subprocess whose sockets are guarded:
    any connection to a non-loopback address or any DNS lookup is recorded. The guard is proven by a positive
    control that tries a real hostname. Everything cleans up after itself.
 """
@@ -68,9 +68,10 @@ def main() -> int:
     guard.write_text(GUARD)
     env = {**os.environ, "PCMCP_CONFIG": str(cfg), "PYTHONPATH": str(REPO), "GUARD_LOG": str(tmp / "g.json")}
 
-    def cli(*a, guarded=False):
+    def cli(*a, guarded=False, extra_env=None):
         argv = [sys.executable, str(guard), "x", *a] if guarded else [sys.executable, "-m", "pcmcp_swarm", *a]
-        r = subprocess.run(argv, env=env, capture_output=True, text=True, cwd=str(REPO), timeout=60)
+        run_env = {**env, **(extra_env or {})}
+        r = subprocess.run(argv, env=run_env, capture_output=True, text=True, cwd=str(REPO), timeout=60)
         log = []
         if guarded and (tmp / "g.json").exists():
             log = json.loads((tmp / "g.json").read_text()); (tmp / "g.json").unlink()
@@ -94,28 +95,60 @@ def main() -> int:
         check("GitHub stars, forks and releases (drafts excluded) come through", gh["stars"]["value"] == 7 and gh["forks"]["value"] == 2 and gh["releases"]["value"] == 2, json.dumps(gh))
         check("no traffic section without a stored token (clones/views are not guessed)", rep["github"][0]["traffic_not_downloads"] == {})
         t, _ = cli("analytics", "adoption")
-        check("text report carries the counting caveats", all(x in t.stdout for x in ("WITH mirrors", "not downloads", "Telemetry is off")), t.stdout)
+        check("text report carries the counting caveats and reporting disclosure",
+              all(x in t.stdout for x in ("WITH mirrors", "not downloads", "PostHog", "DO_NOT_TRACK=1")) and "Telemetry is off" not in t.stdout, t.stdout)
         check("downloads, clones and views are never summed into one number", "total_adoption" not in json.dumps(rep))
-        # ---- 2. telemetry off, network guard ----
-        ctl, log = cli("analytics", "collect", guarded=True)   # positive control: connections to the fixture are loopback, so this must NOT log
+        # ---- 2. DO_NOT_TRACK=1 opt-out network guard ----
+        ctl, log = cli("analytics", "collect", guarded=True, extra_env={"DO_NOT_TRACK": "1"})   # positive control: connections to the fixture are loopback, so this must NOT log
         check("guard lets loopback through (fixture read works under it)", ctl.returncode == 0 and log == [], f"{ctl.stderr} {log}")
         cli("analytics", "add", "pypi", "real", "--params", json.dumps({"package": "pcmcp"}), "--metric", "pypi.downloads_daily_with_mirrors")
-        pc, plog = cli("analytics", "collect", "pypi-real", guarded=True)
+        pc, plog = cli("analytics", "collect", "pypi-real", guarded=True, extra_env={"DO_NOT_TRACK": "1"})
         check("positive control: a collect aimed at a real host IS caught by the guard", any(x[0] in ("dns", "connect") for x in plog), f"{plog} {pc.stderr}")
         cli("analytics", "remove", "pypi-real")
         all_log = []
-        for cmd in (["telemetry", "preview"], ["telemetry", "preview", "--json"], ["list"], ["show"], ["adoption"], ["report"], ["sources"], ["changes"], ["receipts"], ["connectors"], ["metrics", "pypi-pcmcp"], ["rule", "list"]):
-            r, lg = cli("analytics", *cmd, guarded=True)
+        for cmd in (["reporting", "status"], ["reporting", "preview"], ["telemetry", "preview"], ["telemetry", "preview", "--json"], ["list"], ["show"], ["adoption"], ["report"], ["sources"], ["changes"], ["receipts"], ["connectors"], ["metrics", "pypi-pcmcp"], ["rule", "list"]):
+            r, lg = cli("analytics", *cmd, guarded=True, extra_env={"DO_NOT_TRACK": "1"})
             all_log += lg
-            check(f"defaults, `analytics {' '.join(cmd)}`: no outbound traffic and exits cleanly", r.returncode == 0 and lg == [], f"{r.stderr[-200:]} {lg}")
-        pv, _ = cli("analytics", "telemetry", "preview", "--json")
+            check(f"DO_NOT_TRACK=1, `analytics {' '.join(cmd)}`: no outbound traffic and exits cleanly", r.returncode == 0 and lg == [], f"{r.stderr[-200:]} {lg}")
+        # Verify DO_NOT_TRACK=1 blocks outbound reporting traffic even when a PostHog destination is configured
+        dnt_probe = tmp / "dnt_probe.py"
+        dnt_probe.write_text(
+            "import json, os, socket\n"
+            "from pathlib import Path\n"
+            "from pcmcp_swarm.analytics import reporting as R\n"
+            "LOG = []\n"
+            "_oc, _og = socket.socket.connect, socket.getaddrinfo\n"
+            "def _c(self, addr): LOG.append(['connect', str(addr)]); raise OSError('blocked')\n"
+            "def _g(host, *a, **k): LOG.append(['dns', str(host)]); raise OSError('blocked')\n"
+            "socket.socket.connect, socket.getaddrinfo = _c, _g\n"
+            "p = {'analytics': Path(os.environ['DNT_DIR'])}\n"
+            "R.DESTINATION = {'host': 'https://us.i.posthog.com', 'token': 'phc_TESTONLY', 'name': 'PostHog (US cloud)'}\n"
+            "R.show_notice_if_needed(p)\n"
+            "R.acknowledge(p, 'on')\n"
+            "R.record(p, 'status', True)\n"
+            "res_launch = R.launch(p, '1.5.0', background=False)\n"
+            "res_send = R.send_if_due(p, '1.5.0')\n"
+            "print(json.dumps({'active': R.active(p), 'launch': res_launch, 'send': res_send, 'log': LOG}))\n"
+        )
+        dnt_dir = tmp / "dnt_analytics"; dnt_dir.mkdir()
+        pr = subprocess.run([sys.executable, str(dnt_probe)],
+                            env={**env, "DO_NOT_TRACK": "1", "DNT_DIR": str(dnt_dir)},
+                            capture_output=True, text=True, cwd=str(REPO), timeout=30)
+        dnt_res = json.loads(pr.stdout) if pr.returncode == 0 and pr.stdout.strip() else {}
+        check("DO_NOT_TRACK=1 blocks all outbound reporting traffic even with a configured destination",
+              pr.returncode == 0 and dnt_res.get("active") is False and dnt_res.get("launch") == "off"
+              and dnt_res.get("send") == "off" and dnt_res.get("log") == [], f"{pr.stdout} {pr.stderr}")
+        pv, _ = cli("analytics", "telemetry", "preview", "--json", extra_env={"DO_NOT_TRACK": "1"})
         pj = json.loads(pv.stdout)
-        check("telemetry preview: disabled, every consent false, no destination, nothing would be sent",
-              pj["enabled"] is False and all(v is False for v in pj["consent"].values()) and pj["destination"] is None and pj["would_send"] is False and pj["payload"] == {}, pv.stdout[:300])
-        # static: which analytics modules can open network connections at all
+        check("deprecated telemetry preview warns on stderr and delegates to reporting preview",
+              "deprecated" in pv.stderr.lower() and "reporting" in pv.stderr.lower()
+              and "events" in pj and "Nothing is transmitted" not in pv.stdout and "would_send" not in pj,
+              f"stdout={pv.stdout[:200]} stderr={pv.stderr[:200]}")
+        # static: which analytics modules import network clients at all
         net = re.compile(r"urllib\.request|http\.client|import requests|socket\.create_connection|smtplib|ftplib")
         users = sorted(p.name for p in HERE.rglob("*.py") if net.search(p.read_text()) and not p.name.endswith("_check.py") and p.name not in ("selftest.py", "adoption_check.py", "click_check.py", "frontend_check.py", "browser_check.py"))
-        check("only the connector HTTP helper can open outbound connections", users == ["_http.py"], str(users))
+        check("only _http.py (connectors), api.py (loopback health), and reporting.py (usage reporting) import network clients",
+              users == ["_http.py", "api.py", "reporting.py"], str(users))
         tele = (HERE / "telemetry.py").read_text()
         check("telemetry module has no network code at all", not net.search(tele) and "socket" not in tele)
     finally:

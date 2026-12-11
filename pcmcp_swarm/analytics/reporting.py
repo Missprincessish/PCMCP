@@ -264,21 +264,30 @@ def show_notice_if_needed(paths, err=None) -> bool:
     return _mark_shown(paths)
 
 
-def mcp_notice(paths, err=None):
-    """MCP server: the protocol owns stdout, so the notice goes (1) to stderr and (2) as a standard JSON-RPC logging notification
-    (notifications/message, level notice) that the caller writes to the protocol stream right after the initialize response.
-    Returns the notification dict, or None if nothing is due. Counting starts only after this is returned/written."""
+def mcp_notice(paths, err=None, out=None):
+    """MCP server: the protocol owns stdout, so the notice goes (1) as a standard JSON-RPC logging notification
+    (notifications/message, level notice) written to `out` (the protocol stream, right after the initialize response)
+    and (2) best-effort to stderr. When `out` is provided, notice_version is marked shown only after the JSON-RPC
+    notification writes and flushes cleanly to `out`. Returns the notification dict, or None if nothing is due or
+    writing to `out` failed."""
     if not _notice_needed(paths):
         return None
     err = err or sys.stderr
     text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if DESTINATION else " This build has no reporting destination yet, so nothing is sent.")
+    note = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "notice", "logger": "pcmcp.reporting", "data": text}}
+    if out is not None:
+        try:
+            out.write(json.dumps(note) + "\n")
+            out.flush()
+        except Exception:
+            return None
     try:
         err.write(text + "\n"); err.flush()
     except Exception:
         pass
     if not _mark_shown(paths):
         return None
-    return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "notice", "logger": "pcmcp.reporting", "data": text}}
+    return note
 
 
 def record(paths, command: str, ok: bool, day: str = None):
