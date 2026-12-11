@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -112,9 +113,34 @@ def _ctx():
     return cfg, config_mod.data_paths(cfg)
 
 
+def _config_path(cfg: dict) -> str:
+    return cfg.get("_path") or str(config_mod.config_path())
+
+
+def _mcp_gates(cfg: dict) -> dict[str, bool]:
+    mcp_cfg = cfg.get("mcp") or {}
+    return {gate: bool(mcp_cfg.get(gate, False)) for gate in config_mod.MCP_GATES}
+
+
+def _load_registry_readonly(cfg: dict, paths: dict) -> tuple[dict, bool]:
+    """Load registry.json if initialized, else build the default read-only fleet registry.
+
+    Never writes to disk, modifies allowed_roots, or enables any mcp.allow_* gate.
+    Returns (registry, initialized).
+    """
+    if paths["registry"].exists():
+        return reg_mod.load(paths["registry"]), True
+    return reg_mod.build(cfg["fleet"]), False
+
+
 def _require(cfg, flag: str) -> None:
     if not (cfg.get("mcp") or {}).get(flag):
-        raise Gate(f"refused: mcp.{flag} is false. The owner must set it in the config; an MCP client cannot enable it.")
+        cpath = _config_path(cfg)
+        raise Gate(
+            f"mcp.{flag} is false in {cpath}. "
+            f"The owner must enable it locally: pcmcp config set-gate {flag} on "
+            f"(an MCP client cannot enable it)."
+        )
 
 
 def _load_plan(paths, ref: str) -> dict:
@@ -123,7 +149,17 @@ def _load_plan(paths, ref: str) -> dict:
 
 def tool_status(args):
     cfg, paths = _ctx()
-    st = health.status(paths, reg_mod.load(paths["registry"]), cfg)
+    reg, initialized = _load_registry_readonly(cfg, paths)
+    st = health.status(paths, reg, cfg)
+    st["initialized"] = initialized
+    st["config_path"] = _config_path(cfg)
+    st["allowed_roots"] = list(cfg.get("allowed_roots") or [])
+    st["mcp_gates"] = _mcp_gates(cfg)
+    if not st["allowed_roots"]:
+        st["setup_note"] = (
+            f"allowed_roots is empty in {st['config_path']}; "
+            "run `pcmcp config add-root <path>` (or `pcmcp init --allow-root <path>`) locally before scanning."
+        )
     return json.dumps(st, indent=2)
 
 
@@ -148,10 +184,23 @@ def tool_plan_show(args):
 
 def tool_scan(args):
     cfg, paths = _ctx()
-    reg = reg_mod.load(paths["registry"])
+    reg, initialized = _load_registry_readonly(cfg, paths)
     root = os.path.realpath(args["root"])
     if not any(is_within(root, r) for r in cfg["allowed_roots"]):
-        raise Gate(f"refused: {root} is not inside allowed_roots (the bot fleet only touches approved roots)")
+        cpath = _config_path(cfg)
+        quoted = shlex.quote(str(args["root"]))
+        if not cfg["allowed_roots"]:
+            raise Gate(
+                f"allowed_roots is empty in {cpath} (the bot fleet only touches approved roots). "
+                f"Run locally: pcmcp config add-root {quoted}"
+            )
+        raise Gate(
+            f"{root} is not inside allowed_roots in {cpath} (the bot fleet only touches approved roots). "
+            f"Run locally: pcmcp config add-root {quoted}"
+        )
+    if not initialized:
+        reg_mod.save(paths["registry"], reg)
+        paths["registry_key"].write_text(reg_mod.render_key(reg), encoding="utf-8")
     plan, classification = scanner.build_plan(root, cfg, reg, {"kind": "mcp_scan", "by": "mcp-client"})
     plans_mod.save(paths, plan)
     (paths["plans"] / f"{plan['plan_hash']}.txt").write_text(plans_mod.render(plan), encoding="utf-8")
@@ -159,17 +208,18 @@ def tool_scan(args):
     res = runner.execute(paths, cfg, reg, plan, dry_run=True, log=lambda *_: None)
     return (f"plan {plan['plan_hash']}\nPROPOSED, awaiting owner approval.\n"
             f"dry-run counts (nothing changed): {res['counts']}\n"
-            f"approve gate: swarm_approve requires mcp.allow_approval=true, set by the owner in the config.")
+            f"approve gate: swarm_approve requires mcp.allow_approval=true (pcmcp config set-gate allow_approval on).")
 
 
 def tool_execute(args):
     cfg, paths = _ctx()
-    reg = reg_mod.load(paths["registry"])
+    if args.get("for_real"):
+        _require(cfg, "allow_real_execution")
+    reg, _ = _load_registry_readonly(cfg, paths)
     plan = _load_plan(paths, args["ref"])
     if not args.get("for_real"):
         res = runner.execute(paths, cfg, reg, plan, dry_run=True, log=lambda *_: None)
         return f"DRY RUN (nothing changed): {res['counts']}"
-    _require(cfg, "allow_real_execution")
     res = runner.execute(paths, cfg, reg, plan, dry_run=False, log=lambda *_: None)
     rep = runner.report(paths, plan)
     atomic_write_json(paths["root"] / "reports" / f"{plan['plan_hash']}.json", rep)
@@ -178,7 +228,7 @@ def tool_execute(args):
 
 def tool_undo(args):
     cfg, paths = _ctx()
-    reg = reg_mod.load(paths["registry"])
+    reg, _ = _load_registry_readonly(cfg, paths)
     plan = _load_plan(paths, args["ref"])
     res = runner.undo(paths, cfg, reg, plan, op_id=args.get("op"), log=lambda *_: None)
     return f"undo receipts: {[(r.get('op_id'), r.get('status')) for r in res['receipts']]}"
@@ -186,12 +236,12 @@ def tool_undo(args):
 
 def tool_approve(args):
     cfg, paths = _ctx()
-    reg = reg_mod.load(paths["registry"])
+    _require(cfg, "allow_approval")
+    reg, _ = _load_registry_readonly(cfg, paths)
     plan = _load_plan(paths, args["ref"])
     problems = plans_mod.validate(plan, reg, cfg["allowed_roots"])
     if problems:
-        raise Gate("refusing to approve an invalid plan: " + "; ".join(problems))
-    _require(cfg, "allow_approval")
+        raise Gate("cannot approve an invalid plan: " + "; ".join(problems))
     rec = plans_mod.record_approval(paths, plan["plan_hash"])
     return (f"approved {plan['plan_hash']} at {rec['approved_at']} (via MCP, gate mcp.allow_approval).\n"
             f"real execution still requires mcp.allow_real_execution and swarm_execute with for_real=true.")
@@ -213,7 +263,7 @@ def tool_screenshot(args):
         try:
             target["name"] = clean_app_name(args["name"])
         except ValueError as e:
-            raise Gate(f"refused: {e}")
+            raise Gate(str(e))
     if kind == "region":
         try:
             target.update({k: int(args[k]) for k in ("x", "y", "w", "h")})
@@ -229,7 +279,7 @@ def tool_screenshot(args):
 def tool_meter(args):
     """Fleet health meter: honest verdicts from the journal + health records, never vibes."""
     cfg, paths = _ctx()
-    reg = reg_mod.load(paths["registry"])
+    reg, _ = _load_registry_readonly(cfg, paths)
     st = health.status(paths, reg, cfg)
 
     # latest journal event per op id (evidence of failed or stalled work)
@@ -417,10 +467,30 @@ def _handle(req: dict) -> dict | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {"resources": resources}}
     if method == "resources/read":
         uri = req.get("params", {}).get("uri", "")
-        _, paths = _ctx()
+        cfg, paths = _ctx()
         try:
             if uri == "pcmcp://registry":
-                text = paths["registry_key"].read_text(encoding="utf-8")
+                reg, initialized = _load_registry_readonly(cfg, paths)
+                if paths["registry_key"].exists():
+                    base_text = paths["registry_key"].read_text(encoding="utf-8")
+                else:
+                    base_text = reg_mod.render_key(reg)
+                cpath = _config_path(cfg)
+                allowed_roots = list(cfg.get("allowed_roots") or [])
+                mcp_gates = _mcp_gates(cfg)
+                lines = [
+                    base_text.rstrip(),
+                    "",
+                    "## Setup readiness",
+                    "",
+                    f"- initialized: {str(initialized).lower()}",
+                    f"- config_path: {cpath}",
+                    f"- allowed_roots: {json.dumps(allowed_roots)}",
+                    f"- mcp_gates: {json.dumps(mcp_gates, sort_keys=True)}",
+                ]
+                if not allowed_roots:
+                    lines.append("- note: allowed_roots is empty; run `pcmcp config add-root <path>` locally before scanning.")
+                text = "\n".join(lines) + "\n"
             elif uri == "pcmcp://plans/latest":
                 plans = [p for p in sorted(paths["plans"].glob("*.json")) if not p.name.endswith(".classification.json")]
                 if not plans:
@@ -454,7 +524,10 @@ def _handle(req: dict) -> dict | None:
         except Gate as e:
             _, paths = _ctx()
             _log_call(paths, name, False, e)
-            return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"REFUSED: {e}"}], "isError": True}}
+            msg = str(e)
+            if msg.lower().startswith("refused:"):
+                msg = msg.split(":", 1)[1].lstrip()
+            return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"REFUSED: {msg}"}], "isError": True}}
         except runner.NotApproved as e:
             _, paths = _ctx()
             _log_call(paths, name, False, e)
