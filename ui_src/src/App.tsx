@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useDismissableOverlay } from './pcmcp/a11y'
 import { LIVE_MAP, MULTI_MAP, ALL_TERRITORIES, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
 import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
 import { ReportBuilder, AllNumbers } from './pcmcp/report'
@@ -284,6 +285,39 @@ function Professional(p: ProfessionalProps) {
   const [expandedWidget, setExpandedWidget] = useState<string | null>(null)
   const [hiddenWidgets, setHiddenWidgets] = useState<string[]>([])
   const [searchQuery, setSearchQuery] = useState('')
+  const searchWrapRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const suppressSearchFocusRef = useRef(false)
+  const notifWrapRef = useRef<HTMLDivElement>(null)
+  const notifBtnRef = useRef<HTMLButtonElement>(null)
+  const profileWrapRef = useRef<HTMLDivElement>(null)
+  const profileBtnRef = useRef<HTMLButtonElement>(null)
+
+  useDismissableOverlay(
+    p.searchOpen,
+    () => {
+      suppressSearchFocusRef.current = true
+      p.setSearchOpen(false)
+      queueMicrotask(() => { suppressSearchFocusRef.current = false })
+    },
+    searchWrapRef,
+    searchInputRef,
+  )
+  useDismissableOverlay(p.notificationOpen, () => p.setNotificationOpen(false), notifWrapRef, notifBtnRef)
+  useDismissableOverlay(p.profileOpen, () => p.setProfileOpen(false), profileWrapRef, profileBtnRef)
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (document.querySelector('dialog[open]')) return
+        e.preventDefault()
+        searchInputRef.current?.focus()
+        p.setSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [p.setSearchOpen])
   const [seenAt, setSeenAt] = usePersistentState<string>('pcmcp-notif-seen', '')   // unread = real notifications newer than this stored time
   const liveNotes = live.status === 'paired' ? live.notifications : []
   const unread = liveNotes.filter((n: any) => String(n.at) > seenAt).length
@@ -312,13 +346,13 @@ function Professional(p: ProfessionalProps) {
         <button className="brand" onClick={() => { p.setView('overview'); setActiveNav('Overview') }}><Logo /><BrandCopy /></button>
           <div className="mode-brand-group"><ModeSwitch mode="professional" setMode={p.setMode} /><span className="demo-data-badge">{live.status === 'paired' ? `REAL DATA ONLY · ${live.liveCount} LIVE` : 'REAL DATA ONLY · NOT CONNECTED'}</span></div>
         <div className="top-actions">
-          <div className={`global-search ${p.searchOpen ? 'open' : ''}`}><Icon name="search" size={16} /><input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onFocus={() => p.setSearchOpen(true)} onClick={()=>p.setSearchOpen(true)} placeholder="Search analytics, services, actions..." /><kbd>⌘ K</kbd>{p.searchOpen&&<SearchResults query={searchQuery} select={(name)=>{selectNav(name);setSearchQuery('');p.setSearchOpen(false)}} openSystem={(view)=>{p.setView(view);setSearchQuery('');p.setSearchOpen(false)}}/>}</div>
+          <div ref={searchWrapRef} className={`global-search ${p.searchOpen ? 'open' : ''}`}><Icon name="search" size={16} /><input ref={searchInputRef} value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onFocus={() => { if (!suppressSearchFocusRef.current) p.setSearchOpen(true) }} onClick={()=>p.setSearchOpen(true)} aria-expanded={p.searchOpen} aria-haspopup="listbox" placeholder="Search analytics, services, actions..." /><kbd>⌘ K</kbd>{p.searchOpen&&<SearchResults query={searchQuery} select={(name)=>{selectNav(name);setSearchQuery('');p.setSearchOpen(false)}} openSystem={(view)=>{p.setView(view);setSearchQuery('');p.setSearchOpen(false)}}/>}</div>
           <select className="date-select" value={p.range} onChange={e => p.setRange(e.target.value)} aria-label="Date range">
             <option>7 days</option><option>30 days</option><option>90 days</option><option>12 months</option>
           </select>
           <div className="sync-status"><i /> {live.liveCount} live</div>
-          <div className="top-menu-wrap"><button className={`icon-button ${unread?'has-dot':''}`} onClick={()=>{p.setNotificationOpen(!p.notificationOpen);p.setProfileOpen(false)}} aria-label="Notifications"><Icon name="bell" /></button>{p.notificationOpen&&<NotificationMenu unread={unread} markRead={()=>{ if (newest) setSeenAt(newest) }} openModal={p.openModal}/>}</div>
-          <div className="top-menu-wrap"><button className="avatar small" onClick={()=>{p.setProfileOpen(!p.profileOpen);p.setNotificationOpen(false)}}>YOU</button>{p.profileOpen&&<ProfileMenu openModal={p.openModal} close={()=>p.setProfileOpen(false)} connectionCount={p.connectedIds.length}/>}</div>
+          <div ref={notifWrapRef} className="top-menu-wrap"><button ref={notifBtnRef} type="button" className={`icon-button ${unread?'has-dot':''}`} onClick={()=>{p.setNotificationOpen(!p.notificationOpen);p.setProfileOpen(false)}} aria-label="Notifications" aria-expanded={p.notificationOpen} aria-haspopup="true"><Icon name="bell" /></button>{p.notificationOpen&&<NotificationMenu unread={unread} markRead={()=>{ if (newest) setSeenAt(newest) }} openModal={p.openModal}/>}</div>
+          <div ref={profileWrapRef} className="top-menu-wrap"><button ref={profileBtnRef} type="button" className="avatar small" onClick={()=>{p.setProfileOpen(!p.profileOpen);p.setNotificationOpen(false)}} aria-expanded={p.profileOpen} aria-haspopup="true">YOU</button>{p.profileOpen&&<ProfileMenu openModal={p.openModal} close={()=>p.setProfileOpen(false)} connectionCount={p.connectedIds.length}/>}</div>
         </div>
       </header>
 
@@ -582,7 +616,71 @@ function GamePage({eyebrow,title,sub,children}:{eyebrow:string;title:string;sub:
 }
 
 function Modal({modal,close}:{modal:NonNullable<ModalState>;close:()=>void}) {
-  return <div className="modal-backdrop" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)close()}}><section className={`app-modal ${modal.wide?'wide':''}`} role="dialog" aria-modal="true" aria-label={modal.title}><header><div><span>{modal.eyebrow||'PCMCP · DEMONSTRATION'}</span><h2>{modal.title}</h2></div><button onClick={close} aria-label="Close dialog">×</button></header><div className="modal-content">{modal.content}</div><footer><span><Icon name="shield" size={13}/> {modal.live?'Live data from your own PCMCP. It stays on this computer.':'Simulated demo data — not real verified analytics'}</span><button onClick={close}>CLOSE</button></footer></section></div>
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const closeRef = useRef(close)
+  closeRef.current = close
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (!dialog.open && typeof dialog.showModal === 'function') {
+      dialog.showModal()
+    }
+    const onCancel = (e: Event) => {
+      e.preventDefault()
+      closeRef.current()
+    }
+    const onClose = () => {
+      closeRef.current()
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+      if (!focusable.length) {
+        e.preventDefault()
+        return
+      }
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+    dialog.addEventListener('cancel', onCancel)
+    dialog.addEventListener('close', onClose)
+    dialog.addEventListener('keydown', onKeyDown)
+    return () => {
+      dialog.removeEventListener('cancel', onCancel)
+      dialog.removeEventListener('close', onClose)
+      dialog.removeEventListener('keydown', onKeyDown)
+      if (dialog.open) dialog.close()
+      if (trigger && trigger.isConnected) trigger.focus()
+    }
+  }, [])
+
+  const onMouseDown = (e: React.MouseEvent<HTMLDialogElement>) => {
+    if (e.target !== e.currentTarget) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom
+    if (!inside) close()
+  }
+
+  return (
+    <dialog ref={dialogRef} className={`app-modal ${modal.wide ? 'wide' : ''}`} aria-label={modal.title} onMouseDown={onMouseDown}>
+      <header><div><span>{modal.eyebrow||'PCMCP · DEMONSTRATION'}</span><h2>{modal.title}</h2></div><button type="button" onClick={close} aria-label="Close dialog">×</button></header>
+      <div className="modal-content">{modal.content}</div>
+      <footer><span><Icon name="shield" size={13}/> {modal.live?'Live data from your own PCMCP. It stays on this computer.':'Simulated demo data — not real verified analytics'}</span><button type="button" onClick={close}>CLOSE</button></footer>
+    </dialog>
+  )
 }
 
 function EvidenceDetail({source,metric,value,recommendation}:{source:string;metric:string;value:string;recommendation:string}) {
