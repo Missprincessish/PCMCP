@@ -9,7 +9,18 @@ import re
 import threading
 from pathlib import Path
 
-_append_lock = threading.Lock()
+_append_locks_guard = threading.Lock()
+_append_locks: dict[str, threading.Lock] = {}
+
+
+def _get_append_lock(path: Path) -> threading.Lock:
+    key = str(path.resolve())
+    with _append_locks_guard:
+        lock = _append_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _append_locks[key] = lock
+        return lock
 
 
 def now_iso() -> str:
@@ -67,16 +78,24 @@ def atomic_write_json(path, obj) -> None:
     os.replace(tmp, p)
 
 
-def append_jsonl(path, obj) -> None:
-    """Append one JSON line and fsync, so a logged event survives power loss."""
+def append_jsonl_batch(path, objs) -> None:
+    """Append multiple JSON lines and fsync once, so a batch of events survives power loss."""
+    lines = [json.dumps(obj, sort_keys=True, ensure_ascii=False) + "\n" for obj in objs]
+    if not lines:
+        return
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(obj, sort_keys=True, ensure_ascii=False) + "\n"
-    with _append_lock:
+    payload = "".join(lines)
+    with _get_append_lock(p):
         with open(p, "a", encoding="utf-8") as f:
-            f.write(line)
+            f.write(payload)
             f.flush()
             os.fsync(f.fileno())
+
+
+def append_jsonl(path, obj) -> None:
+    """Append one JSON line and fsync, so a logged event survives power loss."""
+    append_jsonl_batch(path, (obj,))
 
 
 def read_jsonl(path) -> list:

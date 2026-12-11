@@ -108,5 +108,9 @@ def undo_archive(order, mode):
     return {"status": "done", "files": files}
 
 
+HANDLERS = {"archive": archive}
+UNDO_HANDLERS = {"archive": undo_archive}
+
+
 if __name__ == "__main__":
-    run(LETTER, {"archive": archive}, {"archive": undo_archive})
+    run(LETTER, HANDLERS, UNDO_HANDLERS)

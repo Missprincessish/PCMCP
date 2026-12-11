@@ -95,13 +95,19 @@ def unstage(staged: Path, dest: Path, expect: str | None) -> None:
     shutil.move(str(staged), str(dest))
 
 
-def run(letter: str, handlers: dict, undo_handlers: dict) -> None:
-    raw = sys.stdin.read()
+def dispatch_order(
+    letter: str,
+    handlers: dict,
+    undo_handlers: dict,
+    order: dict,
+    registry: dict | None = None,
+) -> dict:
+    """Dispatch one order in-process and return a pcmcp.receipt dict. Never raises."""
     started = now_iso()
-    order = {}
     receipt = {"schema": "pcmcp.receipt", "schema_version": 1, "started_at": started}
     try:
-        order = json.loads(raw)
+        if not isinstance(order, dict):
+            raise Refuse("order must be a JSON object")
         receipt.update({k: order.get(k) for k in ("plan_hash", "op_id", "bot", "action", "mode")})
         receipt["letter"] = letter
         bot, action, mode = order["bot"], order["action"], order.get("mode", "dry_run")
@@ -109,7 +115,7 @@ def run(letter: str, handlers: dict, undo_handlers: dict) -> None:
         # SAFETY (hard rule 2): the bot's own letter is compiled in. Double check against name + registry.
         if reg_mod.letter_of(bot) != letter:
             raise Refuse(f"this program is a letter-{letter} bot; it will not run as {bot}")
-        reg = reg_mod.load(order["registry_path"])
+        reg = registry if registry is not None else reg_mod.load(order["registry_path"])
         err = reg_mod.check_order(reg, bot, action)
         if err:
             raise Refuse(err)
@@ -128,5 +134,26 @@ def run(letter: str, handlers: dict, undo_handlers: dict) -> None:
         receipt.update(status="error", error=f"{type(e).__name__}: {e}", trace=traceback.format_exc(limit=3))
     receipt["finished_at"] = now_iso()
     receipt.setdefault("files", [])
+    return receipt
+
+
+def run(letter: str, handlers: dict, undo_handlers: dict) -> None:
+    raw = sys.stdin.read()
+    started = now_iso()
+    try:
+        order = json.loads(raw)
+    except Exception as e:  # noqa: BLE001 - every failure must become a receipt, never a silent crash
+        receipt = {
+            "schema": "pcmcp.receipt",
+            "schema_version": 1,
+            "started_at": started,
+            "status": "error",
+            "error": f"{type(e).__name__}: {e}",
+            "trace": traceback.format_exc(limit=3),
+            "finished_at": now_iso(),
+            "files": [],
+        }
+    else:
+        receipt = dispatch_order(letter, handlers, undo_handlers, order)
     sys.stdout.write(json.dumps(receipt, sort_keys=True))
     sys.stdout.flush()

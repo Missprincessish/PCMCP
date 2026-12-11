@@ -126,5 +126,9 @@ def undo_copy(order, mode):
     return {"status": "done", "files": [file_rec("copy_staged", dst, u["sha256"], None)]}
 
 
+HANDLERS = {"copy": copy, "move": move}
+UNDO_HANDLERS = {"copy": undo_copy, "move": undo_move}
+
+
 if __name__ == "__main__":
-    run(LETTER, {"copy": copy, "move": move}, {"copy": undo_copy, "move": undo_move})
+    run(LETTER, HANDLERS, UNDO_HANDLERS)

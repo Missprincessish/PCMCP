@@ -44,5 +44,9 @@ def undo_screenshot(order, mode):
     return {"status": "done" if mode != "dry_run" else "would_do"}
 
 
+HANDLERS = {"screenshot": screenshot}
+UNDO_HANDLERS = {"screenshot": undo_screenshot}
+
+
 if __name__ == "__main__":
-    run(LETTER, {"screenshot": screenshot}, {"screenshot": undo_screenshot})
+    run(LETTER, HANDLERS, UNDO_HANDLERS)
