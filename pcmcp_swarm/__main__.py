@@ -266,6 +266,8 @@ def main(argv=None):
     s.add_argument("action", choices=["list", "approve"]); s.add_argument("id", nargs="?"); s.set_defaults(fn=cmd_pending)
     s = sub.add_parser("registry", help="print the registry key"); s.set_defaults(fn=cmd_registry)
     s = sub.add_parser("mcp", help="run the MCP server (stdio) for agent clients: propose-only until the owner enables config gates")
+    s.add_argument("--config", default=argparse.SUPPRESS, help="config file (default $PCMCP_CONFIG or ~/.pcmcp/config.json)")
+    s.add_argument("--allow-root", action="append", default=[], help="folder the bots may touch for this session (repeatable)")
     s.add_argument("--http", action="store_true", help="serve Streamable HTTP at /mcp instead of stdio (bearer token required)")
     s.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765)")
@@ -334,11 +336,14 @@ def _pcmcp_version():
 
 
 def _mcp_main(args=None):
+    config_path = getattr(args, "config", None) if args is not None else None
+    allow_roots = getattr(args, "allow_root", None) or () if args is not None else ()
     if args is not None and getattr(args, "http", False):
         from .mcp_http import serve_http
-        return serve_http(args.host, args.port, args.allow_host, args.allow_origin)
+        return serve_http(args.host, args.port, args.allow_host, args.allow_origin,
+                          config_path=config_path, allow_roots=allow_roots)
     from .mcp_server import serve
-    return serve()
+    return serve(config_path=config_path, allow_roots=allow_roots)
 
 
 if __name__ == "__main__":

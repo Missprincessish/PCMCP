@@ -107,8 +107,29 @@ class Gate(Exception):
     """A safety refusal the client should see as an error, not a crash."""
 
 
+_CONFIG_PATH: str | None = None
+_EXTRA_ROOTS: tuple[str, ...] = ()
+
+
+def configure(config_path: str | None = None, allow_roots=()) -> tuple[dict, dict]:
+    """Bind session config path and CLI --allow-root paths in memory, and bootstrap the registry."""
+    global _CONFIG_PATH, _EXTRA_ROOTS
+    _CONFIG_PATH = config_path
+    resolved = []
+    for r in allow_roots or ():
+        rp = os.path.realpath(os.path.expanduser(str(r)))
+        if rp not in resolved:
+            resolved.append(rp)
+    _EXTRA_ROOTS = tuple(resolved)
+    cfg, paths = _ctx()
+    reg_mod.bootstrap(cfg, paths)
+    return cfg, paths
+
+
 def _ctx():
-    cfg = config_mod.load()
+    cfg = config_mod.load(_CONFIG_PATH)
+    if _EXTRA_ROOTS:
+        cfg["allowed_roots"] = list(dict.fromkeys([*cfg.get("allowed_roots", []), *_EXTRA_ROOTS]))
     return cfg, config_mod.data_paths(cfg)
 
 
@@ -150,6 +171,11 @@ def tool_scan(args):
     cfg, paths = _ctx()
     reg = reg_mod.load(paths["registry"])
     root = os.path.realpath(args["root"])
+    if not cfg["allowed_roots"]:
+        raise Gate(
+            f"refused: no allowed_roots are configured (cannot scan {root}). "
+            f"Pass --allow-root <dir> when launching `pcmcp mcp`, or run `pcmcp init --allow-root <dir>` / set allowed_roots in config.json."
+        )
     if not any(is_within(root, r) for r in cfg["allowed_roots"]):
         raise Gate(f"refused: {root} is not inside allowed_roots (the bot fleet only touches approved roots)")
     plan, classification = scanner.build_plan(root, cfg, reg, {"kind": "mcp_scan", "by": "mcp-client"})
@@ -464,7 +490,8 @@ def _handle(req: dict) -> dict | None:
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
 
-def serve() -> int:
+def serve(config_path: str | None = None, allow_roots=()) -> int:
+    configure(config_path=config_path, allow_roots=allow_roots)
     for line in sys.stdin:
         line = line.strip()
         if not line:
