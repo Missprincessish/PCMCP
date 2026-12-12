@@ -267,7 +267,7 @@ class Mailchimp(Connector):
     def collect(self, conn, selected, ctx):
         key = _need(ctx, "Mailchimp API key")
         if "-" in key and key.rsplit("-", 1)[1] != conn["params"]["datacenter"]:
-            raise ConnectorError("the key ends in -%s but the data center is set to %s; they must match" % (key.rsplit("-", 1)[1][:6], conn["params"]["datacenter"]))
+            raise ConnectorError(f"the key ends in -{key.rsplit('-', 1)[1][:6]} but the data center is set to {conn['params']['datacenter']}; they must match")
         base = conn["params"].get("api_base") or f"https://{conn['params']['datacenter']}.api.mailchimp.com"
         auth = "Basic " + base64.b64encode(f"pcmcp:{key}".encode()).decode()
         d = get_json(f"{base.rstrip('/')}/3.0/lists?count=100&fields=lists.name,lists.stats.member_count,lists.stats.open_rate", {"Authorization": auth})

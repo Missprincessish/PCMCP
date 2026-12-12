@@ -31,7 +31,7 @@ class T(unittest.TestCase):
             cfg = {"data_dir": str(tmp / "data"), "analytics": {}}; (tmp / "data").mkdir()
             paths = config_mod.data_paths(cfg); paths["analytics"].mkdir(parents=True, exist_ok=True)
             eng = Engine(cfg, paths)
-            c = eng.add("posthog", "ph", {"project_id": "1", "api_base": "http://127.0.0.1:%d" % srv.server_port},
+            c = eng.add("posthog", "ph", {"project_id": "1", "api_base": f"http://127.0.0.1:{srv.server_port:d}"},
                         secret={"type": "env", "name": "PH_TEST_KEY2"}, metrics=["posthog.active_installs_daily"])
             r = eng.collect(c["id"]); self.assertEqual(r[0]["status"], "ok", r)
             h = eng.history(c["id"], "posthog.active_installs_daily", 10)

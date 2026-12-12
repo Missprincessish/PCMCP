@@ -26,7 +26,7 @@ def main():
     js = next((dist / "assets").glob("index-*.js"))
     css = next((dist / "assets").glob("index-*.css"))
     data = js.read_bytes()
-    name = "index-%s.js" % base64.urlsafe_b64encode(hashlib.sha256(data).digest())[:8].decode().replace("_", "x")
+    name = f"index-{base64.urlsafe_b64encode(hashlib.sha256(data).digest())[:8].decode().replace('_', 'x')}.js"
     shutil.copy2(js, UI / "assets" / name)
     shutil.copy2(css, UI / "assets" / css.name)
     html, n = re.subn(r"/assets/index-[A-Za-z0-9_-]+\.js", "/assets/" + name, (dist / "index.html").read_text())

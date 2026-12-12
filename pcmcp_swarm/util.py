@@ -50,7 +50,7 @@ def read_json(path, default=None):
     p = Path(path)
     if not p.exists():
         return default
-    with open(p, "r", encoding="utf-8") as f:
+    with open(p, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -84,7 +84,7 @@ def read_jsonl(path) -> list:
     if not p.exists():
         return []
     out = []
-    with open(p, "r", encoding="utf-8") as f:
+    with open(p, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
