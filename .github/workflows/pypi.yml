@@ -6,31 +6,114 @@ on:
   workflow_dispatch:
 
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run selftest before publishing
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run unit tests and selftests
         run: |
+          python3 -m unittest discover -s tests -p "test_*.py"
           python3 -m pcmcp_swarm.selftest
           python3 -m pcmcp_swarm.mcp_http_selftest
+          python3 -m pcmcp_swarm.analytics.selftest
+          python3 -m pcmcp_swarm.analytics.frontend_check
+      - name: Verify UI bundle provenance
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          ui = Path("pcmcp_swarm/analytics/ui")
+          assets = sorted(p.name for p in (ui / "assets").glob("index-*.*"))
+          js = [a for a in assets if a.endswith(".js")]
+          css = [a for a in assets if a.endswith(".css")]
+          assert len(js) == 1 and len(css) == 1, f"Expected 1 JS and 1 CSS asset, found {assets}"
+
+          html = (ui / "index.html").read_text(encoding="utf-8")
+          for asset in (js[0], css[0]):
+              assert f"/assets/{asset}" in html, f"{asset} not referenced in {ui / 'index.html'}"
+
+          prov = Path("ui_src/BUILD_AND_PROVENANCE.md").read_text(encoding="utf-8")
+          assert re.search(rf"^Current bundle:\s*{re.escape(js[0])}\b", prov, re.M), (
+              f"ui_src/BUILD_AND_PROVENANCE.md Current bundle line does not name {js[0]}"
+          )
+          assert css[0] in prov, f"ui_src/BUILD_AND_PROVENANCE.md does not name {css[0]}"
+          print(f"UI provenance OK: {js[0]}, {css[0]}")
+          PY
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Bake reporting destination
         env:
           PCMCP_REPORT_TOKEN: ${{ secrets.PCMCP_REPORT_TOKEN }}
         run: |
           umask 077
+          trap 'shred -u /tmp/pcmcp_report_token 2>/dev/null || rm -f /tmp/pcmcp_report_token' EXIT
           printf '%s' "$PCMCP_REPORT_TOKEN" > /tmp/pcmcp_report_token
           python3 scripts/bake_destination.py . /tmp/pcmcp_report_token
-          shred -u /tmp/pcmcp_report_token 2>/dev/null || rm -f /tmp/pcmcp_report_token
-      - name: Build package
+      - name: Build and validate distributions
         run: |
-          python3 -m pip install --upgrade build
+          python3 -m pip install --upgrade build twine
           python3 -m build
+          twine check --strict dist/*
+      - name: Smoke-test wheel in clean virtualenv
+        run: |
+          python3 -m venv /tmp/pcmcp-wheel-smoke
+          /tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/*.whl
+          (
+            cd /tmp
+            /tmp/pcmcp-wheel-smoke/bin/pcmcp --help >/dev/null
+            /tmp/pcmcp-wheel-smoke/bin/pcmcp-swarm --help >/dev/null
+            /tmp/pcmcp-wheel-smoke/bin/python - <<'PY'
+          from pathlib import Path
+          import pcmcp_swarm
+
+          pkg = Path(pcmcp_swarm.__file__).resolve().parent
+          assert "pcmcp-wheel-smoke" in str(pkg), f"Imported from unexpected path: {pkg}"
+          ui = pkg / "analytics" / "ui"
+          assert (ui / "index.html").is_file(), f"Missing {ui / 'index.html'}"
+          assets = ui / "assets"
+          assert assets.is_dir(), f"Missing {assets}"
+          js = list(assets.glob("index-*.js"))
+          css = list(assets.glob("index-*.css"))
+          assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in wheel: {list(assets.iterdir())}"
+          print(f"Wheel smoke test OK: {pkg} ({js[0].name}, {css[0].name})")
+          PY
+          )
+          rm -rf /tmp/pcmcp-wheel-smoke
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-${{ github.run_id }}
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-${{ github.run_id }}
+          path: dist/
       - name: Publish to PyPI (trusted publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
