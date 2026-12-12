@@ -323,7 +323,7 @@ def _run(tmp: Path, with_shot: bool):
     fetched = []
 
     class FakeImap:
-        def __init__(self, host): pass
+        def __init__(self, host, timeout=None): self.timeout = timeout
         def login(self, u, p): self.user = u
         def select(self, label): return "OK", [b"2"]
         def uid(self, cmd, *a):
