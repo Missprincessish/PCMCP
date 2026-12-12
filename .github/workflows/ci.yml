@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  PCMCP_NO_REAL_REPORTS: "1"
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        run: python -m unittest discover -s tests
+      - name: Run core swarm selftest
+        run: python -m pcmcp_swarm.selftest
+      - name: Run MCP HTTP selftest
+        run: python -m pcmcp_swarm.mcp_http_selftest
+      - name: Run analytics selftest
+        run: python -m pcmcp_swarm.analytics.selftest
+      - name: Run Drive selftest (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          FAST_TMP="${RUNNER_TEMP:-/tmp}"
+          if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+            FAST_TMP="/dev/shm"
+          fi
+          python -m pcmcp_swarm.drive.selftest --no-fsync --tmp-dir "$FAST_TMP"
+      - name: Verify Drive selftest imports cleanly on Windows
+        if: runner.os == 'Windows'
+        run: |
+          python -c "import pcmcp_swarm.drive.selftest"
+          python -m pcmcp_swarm.drive.selftest
+
+  packaging-and-stdlib:
+    name: Packaging & stdlib-only check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package without third-party dependencies
+        run: python -m pip install --no-deps .
+      - name: Verify pcmcp --version and metadata alignment
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import re
+          import subprocess
+          import pcmcp_swarm
+
+          root = pathlib.Path(".")
+          pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.M)
+          assert m, "version not found in pyproject.toml"
+          py_ver = m.group(1)
+
+          server = json.loads((root / "server.json").read_text(encoding="utf-8"))
+          assert server["version"] == py_ver, f"server.json version {server['version']} != pyproject.toml {py_ver}"
+          for pkg in server.get("packages", []):
+              assert pkg["version"] == py_ver, f"server.json package version {pkg['version']} != {py_ver}"
+          assert pcmcp_swarm.__version__ == py_ver, f"pcmcp_swarm.__version__ {pcmcp_swarm.__version__} != {py_ver}"
+
+          out = subprocess.check_output(["pcmcp", "--version"], text=True).strip()
+          assert py_ver in out, f"pcmcp --version output {out!r} missing {py_ver!r}"
+          print(f"Verified version alignment and CLI: {out}")
+          PY
+      - name: Verify core pcmcp_swarm modules import only Python stdlib
+        run: |
+          python - <<'PY'
+          import ast
+          import pathlib
+          import sys
+
+          allowed = set(sys.stdlib_module_names) | {"__future__", "pcmcp_swarm"}
+          violations = []
+          for path in sorted(pathlib.Path("pcmcp_swarm").rglob("*.py")):
+              tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Import):
+                      for alias in node.names:
+                          top = alias.name.split(".")[0]
+                          if top not in allowed:
+                              violations.append((str(path), node.lineno, top))
+                  elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                      top = node.module.split(".")[0]
+                      if top not in allowed:
+                          violations.append((str(path), node.lineno, top))
+          assert not violations, f"Non-stdlib imports found in pcmcp_swarm: {violations}"
+          print("Verified all pcmcp_swarm modules import only Python standard library modules.")
+          PY

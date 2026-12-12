@@ -497,22 +497,22 @@ def main(argv=None) -> int:
         check("service-plist prints a valid LaunchAgent (loopback API, exact origin, no token) and installs nothing",
               pl["Label"] == "io.pcmcp.analytics" and "--origin" in pl["ProgramArguments"] and "18999" in pl["ProgramArguments"] and "Bearer" not in xml
               and not (Path.home() / "Library" / "LaunchAgents" / "io.pcmcp.analytics.plist").exists())
-        import subprocess, re as _re2, pty, os as _os, select, sys as _sys
+        import subprocess, re as _re2, os as _os, sys as _sys
         cfgp = tmp / "svc.json"; cfgp.write_text(json.dumps({"data_dir": str(tmp / "svcdata"), "analytics": {"api": {"port": 18951}}}))
         env = {**_os.environ, "PCMCP_CONFIG": str(cfgp)}
         logf = tmp / "serve.log"
         with open(logf, "w") as lf:
             pr = subprocess.Popen([_sys.executable, "-m", "pcmcp_swarm", "analytics", "serve"], stdout=lf, stderr=lf, env=env, cwd=str(Path(__file__).resolve().parents[2]))
-            time.sleep(1.5); pr.terminate(); pr.wait(timeout=10)
+            end = time.time() + 5.0
+            while time.time() < end:
+                if logf.exists() and "PCMCP analytics API" in logf.read_text(errors="replace"):
+                    break
+                time.sleep(0.1)
+            pr.terminate(); pr.wait(timeout=10)
         logtxt = logf.read_text()
         check("service-style startup (stdout is a file) logs no credentials", "listening" not in logtxt.lower() and "PCMCP analytics API" in logtxt and not _re2.search(r"[A-Za-z0-9_-]{32,}", logtxt) and "not printed" in logtxt, logtxt[:300])
-        m, sl = pty.openpty()
-        pr = subprocess.Popen([_sys.executable, "-m", "pcmcp_swarm", "analytics", "serve", "--port", "18952"], stdout=sl, stderr=sl, env=env, cwd=str(Path(__file__).resolve().parents[2]))
-        time.sleep(1.5); buf = b""
-        while select.select([m], [], [], 0.2)[0]:
-            buf += _os.read(m, 4096)
-        pr.terminate(); pr.wait(timeout=10); _os.close(m); _os.close(sl)
-        check("interactive terminal startup still shows the owner token", _re2.search(rb"[A-Za-z0-9_-]{40,}", buf) is not None)
+        tty_ok, tty_detail = _check_interactive_token_output(cfg, paths, env)
+        check("interactive terminal startup still shows the owner token", tty_ok, tty_detail)
         eng2 = Engine(cfg, paths)
         eng2.close()
     finally:
@@ -522,6 +522,55 @@ def main(argv=None) -> int:
     bad = [n for n, ok in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(bad)}/{len(RESULTS)} analytics checks passed" + ("" if not bad else f"; FAILED: {bad}"))
     return 1 if bad else 0
+
+
+def _check_interactive_token_output(cfg, paths, env=None):
+    """Verify interactive startup prints the owner token without requiring POSIX pty on Windows."""
+    import os as _os
+    import re as _re2
+    import subprocess
+    import sys as _sys
+    from unittest.mock import patch
+
+    if _os.name != "nt":
+        try:
+            import pty
+            import select
+        except ImportError:
+            pty = None
+        if pty is not None:
+            m, sl = pty.openpty()
+            pr = subprocess.Popen(
+                [_sys.executable, "-m", "pcmcp_swarm", "analytics", "serve", "--port", "18952"],
+                stdout=sl, stderr=sl, env=env, cwd=str(Path(__file__).resolve().parents[2]),
+            )
+            time.sleep(1.5)
+            buf = b""
+            while select.select([m], [], [], 0.2)[0]:
+                buf += _os.read(m, 4096)
+            pr.terminate()
+            pr.wait(timeout=10)
+            _os.close(m)
+            _os.close(sl)
+            return _re2.search(rb"[A-Za-z0-9_-]{40,}", buf) is not None, ""
+
+    # Portable Windows / non-PTY seam: exercise api.serve() directly with sys.stdout.isatty() == True.
+    from pcmcp_swarm.analytics import api as _api
+
+    class _FakeTTY:
+        def isatty(self):
+            return True
+
+    lines = []
+
+    def _stop_immediately(self):
+        raise KeyboardInterrupt()
+
+    with patch.object(_sys, "stdout", _FakeTTY()), patch.object(_api.Server, "serve_forever", _stop_immediately):
+        _api.serve(cfg, paths, port=0, origins=[], allow_manage=False, auto_collect_hours=0, out=lines.append)
+    joined = "\n".join(lines)
+    ok = _re2.search(r"[A-Za-z0-9_-]{40,}", joined) is not None
+    return ok, "" if ok else joined[:300]
 
 
 if __name__ == "__main__":

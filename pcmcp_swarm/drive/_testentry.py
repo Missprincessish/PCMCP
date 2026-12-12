@@ -33,6 +33,9 @@ def install() -> None:
     if os.environ.get("PCMCP_TEST_FAKE_SCREENSHOT"):
         from .. import screenshot
         screenshot.capture = _fake_capture
+    if os.environ.get("PCMCP_TEST_NO_FSYNC") == "1":
+        # Offline selftest harness only (never loaded by production CLI): avoids overlayfs fsync timeouts in CI.
+        os.fsync = lambda _fd: None
 
 
 if __name__ == "__main__":
