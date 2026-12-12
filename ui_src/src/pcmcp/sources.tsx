@@ -1,7 +1,7 @@
 // AI Agents, Advertising and Business pages (1.5.0): several real sources per page, each its own card. Real values only.
 import { useEffect, useState } from 'react'
 import type { Connection, MetricInfo } from './pcmcp-client.js'
-import { useLive, ago, formatValue, metricLabel, LiveStatusBar } from './live'
+import { useLive, ago, formatValue, metricLabel, LiveStatusBar, LiveHistory } from './live'
 import { StatusPill, pillFor, statusDetail, canPickFolder, pickFolder } from './files'
 
 type Field = { key: string; label: string; placeholder: string; kind?: 'select' | 'file'; options?: [string, string][] }
@@ -42,7 +42,7 @@ export const belongs = (t: string, c: Connection) => {
   return opts.some(o => o.type === c.type && (!o.fixed || Object.entries(o.fixed).every(([k, v]) => (c.params as any)?.[k] === v)))
 }
 
-export function SourcesPage({ territory, notify, openModal }: { territory: string; notify: (s: string) => void; openModal: (m: any) => void }) {
+export function SourcesPage({ territory, range, notify, openModal }: { territory: string; range?: string; notify: (s: string) => void; openModal: (m: any) => void }) {
   const L = useLive()
   const mine = L.connections.filter(c => belongs(territory, c))
   const [adding, setAdding] = useState<Opt | null>(null)
@@ -53,6 +53,17 @@ export function SourcesPage({ territory, notify, openModal }: { territory: strin
     {L.status !== 'paired' && <LiveStatusBar openModal={openModal} notify={notify} />}
     {territory === 'business' && L.status === 'paired' && <Funnel />}
     {L.status === 'paired' && <>
+      {mine.length > 0 && (
+        <article className="chart-widget sources-trend-widget" data-sources-trend>
+          <header>
+            <div>
+              <h3>{title} trend</h3>
+              <span>Stored history{range ? ` · ${range}` : ''}</span>
+            </div>
+          </header>
+          <LiveHistory territory={territory} range={range} connections={mine} showSourceSelector />
+        </article>
+      )}
       <div className="folder-grid">{mine.map(c => <SourceCard key={c.id} c={c} opt={(SOURCE_OPTIONS[territory] || []).find(o => o.type === c.type)!} notify={notify} />)}</div>
       {!mine.length && <div className="empty-state" data-empty-state><b>Nothing connected on this page yet</b><span>Pick a source below. Every number shown here comes from it; nothing is made up.</span></div>}
       <h3 style={{ margin: '18px 0 8px' }}>Add a source</h3>
