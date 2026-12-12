@@ -33,7 +33,7 @@ export class PcmcpClient {
   setEnabled(id: string, enabled: boolean): Promise<Connection>;
   addRule(spec: Record<string, unknown>): Promise<unknown>;
   removeRule(id: string): Promise<unknown>;
-  enterKey(id: string): Promise<string>;
+  enterKey(id: string, opts?: { timeoutMs?: number }): Promise<{ saved: boolean; connection: string; url: string }>;
   saveReport(report: unknown): Promise<{ saved: string }>;
   applyUpdate(): Promise<{ installed: boolean; up_to_date?: boolean; to?: string; error?: string; detail?: string }>;
   health(): Promise<{ ok: boolean; pcmcp?: string; manage?: boolean } | null>;

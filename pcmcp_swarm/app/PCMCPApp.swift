@@ -12,6 +12,8 @@ struct Launch: Decodable { let python: String; let config: String?; let port: In
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
     var window: NSWindow!
     var web: WKWebView!
+    var popupSheet: NSWindow?
+    var popupWeb: WKWebView?
     var status: NSStatusItem!
     var server: Process?
     var launch: Launch!
@@ -143,6 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func windowWillClose(_ n: Notification) {
+        if n.object as? NSWindow === popupSheet {
+            closePopup()
+            return
+        }
+        closePopup()
         NSApp.setActivationPolicy(.accessory)   // Dock icon goes away; the menu-bar icon stays and PCMCP keeps counting
     }
 
@@ -214,9 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: page bridge (folder/file picker, save, notifications, open)
     func userContentController(_ c: WKUserContentController, didReceive msg: WKScriptMessage) {
-        // Only our own dashboard page (main frame, http://127.0.0.1:<port>) may use the bridge.
+        // Only our own main dashboard WebView (main frame, http://127.0.0.1:<port>) may use the bridge; child popups cannot.
         let o = msg.frameInfo.securityOrigin
-        guard msg.frameInfo.isMainFrame, o.protocol == "http", o.host == "127.0.0.1", o.port == launch.port,
+        guard msg.webView === self.web, msg.frameInfo.isMainFrame, o.protocol == "http", o.host == "127.0.0.1", o.port == launch.port,
               let b = msg.body as? [String: Any], let cmd = b["cmd"] as? String else { return }
         switch cmd {
         case "pickFolder", "pickFile":
@@ -246,15 +253,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
     func js(_ s: String) -> String { (try? String(data: JSONSerialization.data(withJSONObject: [s]), encoding: .utf8)).map { String($0.dropFirst().dropLast()) } ?? "\"\"" }
 
-    // Links that open a new window (release notes, help pages) go to the default browser.
+    // Links that open a new window (release notes, help pages) go to the default browser;
+    // same-origin loopback popups (/approve, /secret, initial about:blank) open in a child WKWebView sheet.
     func isOurs(_ u: URL) -> Bool { u.scheme == "http" && u.host == "127.0.0.1" && u.port == launch.port }
+    func isPopupURL(_ u: URL) -> Bool { u.absoluteString == "about:blank" || (isOurs(u) && (u.path == "/approve" || u.path == "/secret")) }
     func handOff(_ u: URL) { if u.scheme == "https" || u.scheme == "http" { NSWorkspace.shared.open(u) } }   // nothing else (no file:, no custom schemes)
-    func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-        if let u = a.request.url, !isOurs(u) { handOff(u) }
-        return nil
+
+    @objc func closePopup() {
+        guard let sheet = popupSheet else { return }
+        popupWeb?.uiDelegate = nil
+        popupWeb?.navigationDelegate = nil
+        popupWeb = nil
+        popupSheet = nil
+        sheet.delegate = nil
+        sheet.contentView = nil
+        window?.endSheet(sheet)
+        sheet.orderOut(nil)
     }
+
+    func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
+        if w === popupWeb {
+            if let u = a.request.url, !isOurs(u) { handOff(u) }
+            return nil
+        }
+        if let u = a.request.url, !isPopupURL(u) {
+            if !isOurs(u) { handOff(u) }
+            return nil
+        }
+        closePopup()
+        let width = max(420, min(700, f.width?.doubleValue ?? 520))
+        let height = max(400, min(680, f.height?.doubleValue ?? 500))
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height + 40), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        sheet.title = "PCMCP"
+        sheet.isReleasedWhenClosed = false
+        sheet.delegate = self
+        sheet.backgroundColor = NSColor(red: 0.043, green: 0.043, blue: 0.043, alpha: 1)
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height + 40))
+        let bar = NSView()
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        let titleLabel = NSTextField(labelWithString: "PCMCP")
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.textColor = NSColor(white: 0.78, alpha: 1)
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let closeBtn = NSButton(title: "Close", target: self, action: #selector(closePopup))
+        closeBtn.translatesAutoresizingMaskIntoConstraints = false
+        closeBtn.bezelStyle = .rounded
+        closeBtn.keyEquivalent = "\u{1b}"
+        bar.addSubview(titleLabel)
+        bar.addSubview(closeBtn)
+
+        let popup = WKWebView(frame: .zero, configuration: c)
+        popup.translatesAutoresizingMaskIntoConstraints = false
+        popup.uiDelegate = self
+        popup.navigationDelegate = self
+        popup.setValue(false, forKey: "drawsBackground")
+
+        root.addSubview(bar)
+        root.addSubview(popup)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: root.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 40),
+            titleLabel.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14),
+            titleLabel.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            closeBtn.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
+            closeBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            popup.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            popup.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            popup.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            popup.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        sheet.contentView = root
+        popupSheet = sheet
+        popupWeb = popup
+        window.beginSheet(sheet) { _ in
+            if self.popupSheet === sheet {
+                self.popupWeb?.uiDelegate = nil
+                self.popupWeb?.navigationDelegate = nil
+                self.popupWeb = nil
+                self.popupSheet = nil
+                sheet.delegate = nil
+                sheet.contentView = nil
+            }
+        }
+        return popup
+    }
+
+    func webViewDidClose(_ w: WKWebView) {
+        if w === popupWeb { closePopup() }
+    }
+
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler h: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let u = a.request.url else { return h(.cancel) }
+        if w === popupWeb {
+            if isPopupURL(u) { return h(.allow) }
+            if a.targetFrame?.isMainFrame ?? true { handOff(u) }
+            return h(.cancel)
+        }
         if isOurs(u) || u.absoluteString == "about:blank" || (a.targetFrame?.isMainFrame == false && u.scheme == "about") { return h(.allow) }
         if a.targetFrame?.isMainFrame ?? true { handOff(u); return h(.cancel) }
         h(.cancel)
