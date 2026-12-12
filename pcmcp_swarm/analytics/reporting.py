@@ -25,7 +25,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 
-from ..util import atomic_write_json, now_iso, read_json, read_jsonl
+from ..util import atomic_write_json, atomic_write_text, now_iso, read_json, read_jsonl
 
 NOTICE_VERSION = 2
 # Set when a provider is approved, e.g. {"host": "https://us.i.posthog.com", "token": "<write-only project token>", "name": "PostHog (US cloud)"}.
@@ -69,11 +69,7 @@ def _record_history(paths, result: str, ev: dict):
     Called only while the reporting lock is held, after the receiver's answer is known. Never raises."""
     try:
         rows = (read_jsonl(_history_path(paths)) + [{"at": now_iso(), "result": result, "event": ev}])[-HISTORY_KEEP:]
-        tmp = _history_path(paths).with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(json.dumps(r, sort_keys=True) + "\n")
-        tmp.replace(_history_path(paths))
+        atomic_write_text(_history_path(paths), "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     except OSError:
         pass
 

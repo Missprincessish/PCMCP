@@ -46,7 +46,7 @@ import time
 from pathlib import Path
 
 from . import runs
-from ..util import append_jsonl, atomic_write_json, now_iso, read_json, read_jsonl
+from ..util import append_jsonl, atomic_write_json, atomic_write_text, now_iso, read_json, read_jsonl
 
 CODE_RE = re.compile(rb"PCMCP-([A-Za-z0-9]{24,64})[ \t]+(status|inventory|screenshot|screensaver|live|task|browse|run)\b(?:[ \t]+([A-Za-z0-9_.\-]{1,64}))?[ \t]*[.!?]?", re.I)
 READONLY_RE = re.compile(rb"PCMCP[ \t]+(status|inventory|screenshot|screensaver|live|task|browse|read)\b(?:[ \t]+([A-Za-z0-9_.\-]{1,64}))?[ \t]*[.!?]?", re.I)
@@ -252,11 +252,7 @@ def setup(t: dict) -> str:
     """OWNER: make a new secret code. Prints it once; stores only its hash."""
     code = secrets.token_urlsafe(32).replace("-", "").replace("_", "")[:32]
     p = Path(t["code_hash_file"]).expanduser()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(p) + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(hashlib.sha256(code.encode()).hexdigest() + "\n")
-    os.replace(str(p) + ".tmp", p)
+    atomic_write_text(p, hashlib.sha256(code.encode()).hexdigest() + "\n", mode=0o600)
     return f"PCMCP-{code}"
 
 

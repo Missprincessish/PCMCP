@@ -25,7 +25,7 @@ import uuid
 import webbrowser
 from pathlib import Path
 
-from ..util import read_json
+from ..util import atomic_write_json, read_json
 
 RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
 TRANSIENT = {500, 502, 503, 504}
@@ -171,10 +171,7 @@ def _save_token(dcfg: dict, tok: dict, keep_refresh: str | None = None) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     rec = {"access_token": tok["access_token"], "refresh_token": tok.get("refresh_token") or keep_refresh,
            "expires_at": time.time() + int(tok.get("expires_in", 3600)) - 60, "scope": tok.get("scope")}
-    fd = os.open(str(p) + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(rec, f)
-    os.replace(str(p) + ".tmp", p)
+    atomic_write_json(p, rec, mode=0o600, indent=None, sort_keys=False)
     return p
 
 
