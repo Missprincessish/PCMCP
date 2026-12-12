@@ -23,7 +23,9 @@ def _ctx(args):
 
 def cmd_init(args):
     cpath = config_mod.config_path(args.config)
-    user_cfg = read_json(cpath, {}) or {}
+    user_cfg = read_json(cpath, {})
+    if not isinstance(user_cfg, dict):
+        raise ValueError(f"config file {cpath} must contain a JSON object")
     if args.data_dir:
         user_cfg["data_dir"] = str(Path(args.data_dir).expanduser().resolve())
     roots = set(user_cfg.get("allowed_roots", []))
@@ -199,11 +201,19 @@ def cmd_sign(args):
     """Reference signer (for testing, and as the spec for the orchestrator's own signer)."""
     cfg, _ = _ctx(args)
     from .secret_store import get_secret
-    batch = read_json(args.file)
+    batch_path = Path(args.file).expanduser()
+    if not batch_path.exists():
+        raise FileNotFoundError(f"batch file not found: {batch_path}")
+    batch = read_json(batch_path)
+    if not isinstance(batch, dict):
+        raise ValueError(f"batch file {batch_path} must contain a JSON object")
+    batch_id = batch.get("batch_id")
+    if not isinstance(batch_id, str) or not batch_id.strip():
+        raise ValueError(f"batch file {batch_path} must contain a non-empty string 'batch_id'")
     batch.setdefault("schema", signing.BATCH_SCHEMA)
     batch.setdefault("schema_version", 1)
     env = signing.sign(batch, get_secret(cfg["checkin"]["secret"]))
-    out = Path(args.out or (cfg["checkin"]["local_inbox"]["inbox_dir"] + f"/{batch['batch_id']}.json")).expanduser()
+    out = Path(args.out or (cfg["checkin"]["local_inbox"]["inbox_dir"] + f"/{batch_id}.json")).expanduser()
     atomic_write_json(out, env)
     print(f"signed batch written to {out}")
 

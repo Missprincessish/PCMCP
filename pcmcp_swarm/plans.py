@@ -105,7 +105,9 @@ def render(plan: dict) -> str:
         elif op["action"] == "archive":
             detail = f"{len(p['sources'])} files -> {p['dst_zip']} (originals staged to quarantine)"
         elif op["action"] == "delete":
-            detail = f"{p['path']}  (staged to quarantine, sha256 {p['expect_sha256'][:12]}…)"
+            sha = p.get("expect_sha256")
+            sha_desc = f"{sha[:12]}…" if isinstance(sha, str) and sha else "unknown"
+            detail = f"{p['path']}  (staged to quarantine, sha256 {sha_desc})"
         else:
             detail = p.get("path") or p.get("out_path") or str(p)
         lines.append(f"[{op['op_id']}] {op['bot']:<5} {op['action']:<13} {detail}")
