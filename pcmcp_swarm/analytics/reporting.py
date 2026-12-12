@@ -22,7 +22,6 @@ import secrets
 import sys
 import threading
 import time
-import urllib.request
 from datetime import datetime, timezone
 
 from ..util import atomic_write_json, now_iso, read_json, read_jsonl

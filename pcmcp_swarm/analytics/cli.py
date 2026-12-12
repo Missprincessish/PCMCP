@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import json
-import sys
 
 from . import connectors, telemetry
-from .connectors import ConnectorError
 from .connectors.mcp_client import PRESETS
 from .engine import Engine
 from .. import config as config_mod

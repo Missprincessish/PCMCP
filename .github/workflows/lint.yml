@@ -1,0 +1,46 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  python-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Ruff
+        run: python3 -m pip install --no-cache-dir ruff==0.17.7
+      - name: Run Ruff
+        run: ruff check .
+
+  ui-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ui_src/pnpm-lock.yaml
+      - name: Install UI dependencies
+        run: pnpm --dir ui_src install --frozen-lockfile
+      - name: Check UI formatting
+        run: pnpm --dir ui_src run format:check
+      - name: Check UI HTML placeholders
+        run: |
+          if grep -Fq '<!-- figma:lang -->' ui_src/index.html; then
+            echo "Error: unresolved <!-- figma:lang --> placeholder found in ui_src/index.html" >&2
+            exit 1
+          fi

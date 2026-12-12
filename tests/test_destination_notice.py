@@ -1,4 +1,4 @@
-import io, unittest
+import unittest
 from pcmcp_swarm.analytics import reporting as R
 
 class T(unittest.TestCase):

@@ -141,7 +141,7 @@ class T(unittest.TestCase):
         self.assertEqual(sorted(out).count("sent"), 1)
 
     def test_cross_process_one_send(self):
-        import multiprocessing as mp, subprocess, sys, textwrap
+        import subprocess, sys, textwrap
         R.acknowledge(self.paths, "on"); R.record(self.paths, "mcp_tool", True, day="2026-11-29")
         sink = self.d / "sink.log"
         code = textwrap.dedent("""
@@ -227,7 +227,7 @@ class T(unittest.TestCase):
             if mode == fake.LK_NBLCK: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             else: fcntl.flock(fd, fcntl.LOCK_UN)
         fake.locking = locking
-        real_nt, sys_mod = R.os.name, sys.modules.get("msvcrt")
+        sys_mod = sys.modules.get("msvcrt")
         sys.modules["msvcrt"] = fake
         try:
             R.os = types.SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if not k.startswith("__")}); R.os.name = "nt"
