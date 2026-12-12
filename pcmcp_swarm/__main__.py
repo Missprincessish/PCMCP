@@ -287,7 +287,7 @@ def main(argv=None):
     _ok = True
     try:
         args.fn(args)
-    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, DriveError, ForbiddenOperation, ConnectorError) as e:
+    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, OSError, DriveError, ForbiddenOperation, ConnectorError) as e:
         _ok = False
         _reporting_end(_rep, _ok)
         sys.exit(f"error: {e}")
@@ -334,11 +334,12 @@ def _pcmcp_version():
 
 
 def _mcp_main(args=None):
+    config_path = getattr(args, "config", None) if args is not None else None
     if args is not None and getattr(args, "http", False):
         from .mcp_http import serve_http
-        return serve_http(args.host, args.port, args.allow_host, args.allow_origin)
+        return serve_http(args.host, args.port, args.allow_host, args.allow_origin, config_path=config_path)
     from .mcp_server import serve
-    return serve()
+    return serve(config_path=config_path)
 
 
 if __name__ == "__main__":
