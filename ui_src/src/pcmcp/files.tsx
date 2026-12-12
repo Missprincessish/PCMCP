@@ -1,7 +1,7 @@
 // Files & Storage (1.5.0): many folders, each its own named card, grouped into project tabs. Real readings only.
 import { useMemo, useState } from 'react'
-import { statusTag } from './pcmcp-client.js'
-import type { Connection } from './pcmcp-client.js'
+import { statusTag } from '@pcmcp-client'
+import type { Connection } from '@pcmcp-client'
 import { useLive, ago, formatValue, LiveStatusBar, IN_APP } from './live'
 
 export type PillKind = 'tracking' | 'notconnected' | 'noconnector' | 'error' | 'paused' | 'pending'

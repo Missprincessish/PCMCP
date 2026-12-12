@@ -2,7 +2,7 @@
 
 What changed: the design, both modes, the map and all demo content are untouched. A data layer was added. With no PCMCP running, the app behaves exactly as before (all demo, labelled DEMO).
 
-Files added: src/pcmcp/pcmcp-client.js, pcmcp-client.d.ts (reviewed v8 client), src/pcmcp/live.tsx (provider, Add Connection flow, live tiles/chart/activity/privacy).
+Files added: src/pcmcp/live.tsx (provider, Add Connection flow, live tiles/chart/activity/privacy); imports the canonical client SDK from ../pcmcp_swarm/analytics/frontend/pcmcp-client.js (with sibling .d.ts) via the @pcmcp-client alias configured in vite.config.ts and tsconfig.json.
 Files edited: src/main.tsx (wraps App in LiveProvider), src/App.tsx (small insertions, listed below), src/index.css (one small rule).
 Nothing else changed. No dependencies added.
 
