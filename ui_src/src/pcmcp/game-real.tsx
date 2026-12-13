@@ -94,9 +94,9 @@ export function RealBossBattles({ openModal }: { openModal: (m: any) => void }) 
       const hasTarget = !!b.target
       const liveTerritory = paired && live.liveFor(b.territory)
       const showHealth = hasTarget && b.health_pct != null
-      return <article className={`boss-card boss-${b.territory}`} key={b.name} style={paired ? undefined : { opacity: .6 }}><div className="boss-art"><BossVisual type={b.territory} /></div>
+      return <article className={`boss-card boss-${b.territory}${paired ? '' : ' boss-card-locked'}`} key={b.name}><div className="boss-art"><BossVisual type={b.territory} /></div>
         <div><small>{b.problem} · {!paired ? 'LOCKED' : hasTarget ? 'TARGET SET' : liveTerritory ? 'AWAITING YOUR TARGET' : 'NO REAL SOURCE'}</small><h3>{b.name}</h3>
-          <div className="boss-health" style={showHealth ? undefined : { opacity: .45 }}><span>HEALTH{showHealth ? '' : ' · unavailable'}</span><div><i style={{ width: `${showHealth ? b.health_pct : 0}%` }} /></div><b>{showHealth ? `${b.health_pct}%` : '—'}</b></div>
+          <div className={`boss-health${showHealth ? '' : ' boss-health-unavailable'}`}><span>HEALTH{showHealth ? '' : ' · unavailable'}</span><div><i style={{ width: `${showHealth ? b.health_pct : 0}%` }} /></div><b>{showHealth ? `${b.health_pct}%` : '—'}</b></div>
           <p>{!paired ? 'Locked until you pair with PCMCP and set this boss target.'
             : b.defeated ? 'Defeated: the real metric moved from where it started to your target. Recorded.'
             : hasTarget ? (b.status === 'already at target when set: nothing to battle' ? `Already at your target when you set it (${b.baseline}). There is nothing to battle until it slips.`
@@ -152,7 +152,7 @@ export function RealAchievements() {
         const pct = a.current == null ? null : Math.max(0, Math.min(100, Math.round(a.direction === 'min' ? 100 * a.current / a.threshold : (a.current <= a.threshold ? 100 : 100 * a.threshold / a.current))))
         return <article className="achievement-card" key={a.id || i}><span className={`rarity ${a.achieved ? 'epic' : ''}`}>{a.achieved ? 'ACHIEVED · REAL' : 'TRACKING'}</span><h3>{a.name}</h3><p>{a.metric} {a.direction === 'min' ? 'at or above' : 'at or below'} {a.threshold}. Reward: {a.reward_xp} XP.</p><div className="quest-progress"><div><i style={{ width: `${pct ?? 0}%` }} /></div><span>{pct == null ? 'no reading yet' : `${a.current} / ${a.threshold}`}</span></div></article>
       })}
-      {!list.length && <article className="achievement-card" style={{ opacity: .45 }}><span className="rarity">NOT SET</span><h3>No achievements set</h3><p>Open Game Setup to name an achievement, pick a real metric and set its threshold and XP reward. It starts tracking immediately.</p></article>}
+      {!list.length && <article className="achievement-card achievement-card-empty"><span className="rarity">NOT SET</span><h3>No achievements set</h3><p>Open Game Setup to name an achievement, pick a real metric and set its threshold and XP reward. It starts tracking immediately.</p></article>}
     </div></GamePage>
 }
 
