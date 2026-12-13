@@ -228,9 +228,8 @@ export function RealBossBattles({ openModal }: { openModal: (m: any) => void }) 
           const showHealth = hasTarget && b.health_pct != null;
           return (
             <article
-              className={`boss-card boss-${b.territory}`}
+              className={`boss-card boss-${b.territory}${paired ? "" : " boss-card-locked"}`}
               key={b.name}
-              style={paired ? undefined : { opacity: 0.6 }}
             >
               <div className="boss-art">
                 <BossVisual type={b.territory} />
@@ -247,7 +246,7 @@ export function RealBossBattles({ openModal }: { openModal: (m: any) => void }) 
                         : "NO REAL SOURCE"}
                 </small>
                 <h3>{b.name}</h3>
-                <div className="boss-health" style={showHealth ? undefined : { opacity: 0.45 }}>
+                <div className={`boss-health${showHealth ? "" : " boss-health-unavailable"}`}>
                   <span>HEALTH{showHealth ? "" : " · unavailable"}</span>
                   <div>
                     <i style={{ width: `${showHealth ? b.health_pct : 0}%` }} />
@@ -548,7 +547,7 @@ export function RealAchievements() {
           );
         })}
         {!list.length && (
-          <article className="achievement-card" style={{ opacity: 0.45 }}>
+          <article className="achievement-card achievement-card-empty">
             <span className="rarity">NOT SET</span>
             <h3>No achievements set</h3>
             <p>

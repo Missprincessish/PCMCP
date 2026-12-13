@@ -6,7 +6,7 @@
     color-scheme: dark;
     font-family: Inter, ui-sans-serif, system-ui, sans-serif;
     background: #070908;
-    color: #edf2ed;
+    color: var(--text-primary);
   }
   * {
     scrollbar-width: thin;
@@ -37,8 +37,10 @@
   --panel: #101412;
   --panel2: #151a17;
   --line: #28302b;
-  --muted: #7f8a83;
-  --soft: #a8b1ab;
+  --text-primary: #edf2ed;
+  --text-secondary: #b4bfb7;
+  --text-muted: #8d9991;
+  --text-subtle: #86948a;
   --amber: #f3b95f;
   --red: #ff6b62;
   --blue: #55b9f3;
@@ -95,7 +97,7 @@ button {
   display: block;
   margin-top: 5px;
   max-width: 200px;
-  color: #78847b;
+  color: var(--text-muted);
   font:
     500 7px/1.25 Inter,
     sans-serif;
@@ -123,7 +125,7 @@ button {
   align-items: center;
   background: transparent;
   border: 0;
-  color: #717b74;
+  color: var(--text-secondary);
   font-size: 11px;
   font-weight: 600;
 }
@@ -251,7 +253,7 @@ button {
   align-items: center;
   gap: 8px;
   padding: 0 8px 0 11px;
-  color: #69756d;
+  color: var(--text-muted);
   background: #0d100f;
   border: 1px solid #242b26;
   border-radius: 5px;
@@ -272,7 +274,7 @@ button {
   padding: 2px 4px;
   font: 8px Inter;
   border-radius: 3px;
-  color: #657068;
+  color: var(--text-subtle);
   white-space: nowrap;
 }
 .date-select {
@@ -289,7 +291,7 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #78847c;
+  color: var(--text-muted);
   font-size: 9px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -321,7 +323,7 @@ button {
   padding: 0 9px 9px;
   font-size: 7px;
   font-weight: 700;
-  color: #515b54;
+  color: var(--text-subtle);
   letter-spacing: 0.16em;
   white-space: nowrap;
 }
@@ -341,7 +343,7 @@ button {
   background: transparent;
   border: 0;
   border-radius: 4px;
-  color: #79847c;
+  color: var(--text-secondary);
   font-size: 10px;
   white-space: nowrap;
   text-align: left;
@@ -404,7 +406,7 @@ button {
   padding: 12px 0 16px;
 }
 .sidebar-usage > span {
-  color: #566058;
+  color: var(--text-subtle);
   font-size: 7px;
   letter-spacing: 0.15em;
 }
@@ -414,7 +416,7 @@ button {
   color: #aab4ac;
 }
 .sidebar-usage strong em {
-  color: #505a53;
+  color: var(--text-subtle);
   font-style: normal;
 }
 .sidebar-usage > div {
@@ -430,7 +432,7 @@ button {
   box-shadow: 0 0 6px #8cff6655;
 }
 .sidebar-usage small {
-  color: #4d5750;
+  color: var(--text-subtle);
   font-size: 8px;
 }
 .pro-main {
@@ -452,7 +454,7 @@ button {
 }
 .page-heading > div:first-child > span,
 .workspace-heading span {
-  color: #647168;
+  color: var(--text-subtle);
   font-size: 7px;
   font-weight: 700;
   letter-spacing: 0.18em;
@@ -465,7 +467,7 @@ button {
 }
 .page-heading p {
   margin: 0;
-  color: #77817a;
+  color: var(--text-secondary);
   font-size: 10px;
 }
 .heading-actions {
@@ -523,7 +525,7 @@ button {
 .summary-top {
   display: flex;
   justify-content: space-between;
-  color: #818c84;
+  color: var(--text-muted);
   font-size: 8px;
 }
 .summary-top b {
@@ -542,7 +544,7 @@ button {
   letter-spacing: -0.05em;
 }
 .summary-value small {
-  color: #5f6a62;
+  color: var(--text-muted);
   font-size: 8px;
 }
 .sparkline {
@@ -561,14 +563,14 @@ button {
 }
 .workspace-heading small {
   margin-left: 10px;
-  color: #4f5952;
+  color: var(--text-subtle);
   font-size: 8px;
 }
 .workspace-heading button {
   height: 26px;
   background: #101411;
   border: 1px solid #252d27;
-  color: #77827a;
+  color: var(--text-secondary);
   font-size: 8px;
   padding: 0 9px;
 }
@@ -606,7 +608,7 @@ button {
 }
 .chart-widget > header span {
   display: block;
-  color: #5f6962;
+  color: var(--text-muted);
   font-size: 8px;
 }
 .chart-widget > header > div:last-child {
@@ -618,7 +620,7 @@ button {
   height: 23px;
   border: 0;
   background: transparent;
-  color: #566058;
+  color: var(--text-muted);
 }
 .chart-widget > header button:hover {
   color: #fff;
@@ -634,7 +636,7 @@ button {
   gap: 15px;
 }
 .legend span {
-  color: #667169;
+  color: var(--text-subtle);
   font-size: 7px;
 }
 .legend i {
@@ -680,7 +682,7 @@ button {
 .axis {
   display: flex;
   justify-content: space-between;
-  color: #4d574f;
+  color: var(--text-subtle);
   font-size: 7px;
 }
 .resource-chart {
@@ -736,7 +738,7 @@ button {
   font-size: 20px;
 }
 .donut span {
-  color: #68736b;
+  color: var(--text-subtle);
   font-size: 7px;
 }
 .resource-legend > div {
@@ -747,7 +749,7 @@ button {
   font-size: 8px;
 }
 .resource-legend span {
-  color: #78837b;
+  color: var(--text-muted);
 }
 .resource-legend i {
   display: inline-block;
@@ -772,7 +774,7 @@ button {
 .resource-legend small {
   grid-column: 1;
   margin-left: 12px;
-  color: #4f5a52;
+  color: var(--text-subtle);
   font-size: 7px;
 }
 .resource-legend small.warn {
@@ -791,7 +793,7 @@ button {
 }
 .growth-numbers span {
   grid-column: 1/-1;
-  color: #667068;
+  color: var(--text-subtle);
   font-size: 7px;
 }
 .growth-numbers strong {
@@ -845,7 +847,7 @@ button {
   font-size: 8px;
 }
 .goal-bars small {
-  color: #566159;
+  color: var(--text-subtle);
   font-size: 7px;
   margin-top: 2px;
 }
@@ -867,7 +869,7 @@ button {
   margin-top: 8px;
   background: transparent;
   border: 1px dashed #303832;
-  color: #7e8981;
+  color: var(--text-muted);
   padding: 8px;
   font-size: 8px;
   width: 100%;
@@ -883,7 +885,7 @@ button {
 }
 .activity-title span {
   font-size: 7px;
-  color: #606b63;
+  color: var(--text-subtle);
   letter-spacing: 0.15em;
 }
 .activity-title h3 {
@@ -941,14 +943,14 @@ button {
 .activity-row span,
 .activity-row em,
 .activity-row time {
-  color: #5f6a62;
+  color: var(--text-muted);
   font-size: 7px;
   font-style: normal;
 }
 .activity-row > button {
   border: 0;
   background: transparent;
-  color: #616d64;
+  color: var(--text-muted);
 }
 .intel-panel {
   position: relative;
@@ -984,7 +986,7 @@ button {
 .panel-heading small {
   font-size: 7px;
   letter-spacing: 0.15em;
-  color: #5c675f;
+  color: var(--text-subtle);
 }
 .panel-heading h3 {
   font-size: 16px;
@@ -1022,7 +1024,7 @@ button {
 }
 .score-ring small {
   font-size: 6px;
-  color: #647067;
+  color: var(--text-subtle);
 }
 .intel-score > div:last-child {
   display: flex;
@@ -1034,7 +1036,7 @@ button {
 }
 .intel-score span {
   font-size: 7px;
-  color: #69756d;
+  color: var(--text-muted);
 }
 .intel-score em {
   font-size: 7px;
@@ -1053,7 +1055,7 @@ button {
 }
 .section-title span {
   font-size: 7px;
-  color: #647067;
+  color: var(--text-subtle);
   letter-spacing: 0.13em;
 }
 .section-title b {
@@ -1104,7 +1106,7 @@ button {
   font-size: 8px;
 }
 .insight small {
-  color: #555f58;
+  color: var(--text-muted);
   font-size: 7px;
 }
 .insight em {
@@ -1121,7 +1123,7 @@ button {
 }
 .upcoming-goal > span {
   font-size: 7px;
-  color: #5a655d;
+  color: var(--text-subtle);
   letter-spacing: 0.1em;
 }
 .upcoming-goal > div:nth-child(2) {
@@ -1136,7 +1138,7 @@ button {
 }
 .upcoming-goal small {
   font-size: 7px;
-  color: #535e56;
+  color: var(--text-muted);
 }
 .upcoming-goal .progress {
   margin-bottom: 6px;
@@ -1144,7 +1146,7 @@ button {
 .safe-note {
   display: flex;
   gap: 6px;
-  color: #4f5a52;
+  color: var(--text-subtle);
   font-size: 7px;
   line-height: 1.5;
   margin-top: 15px;
@@ -1153,7 +1155,7 @@ button {
 .game-back {
   background: transparent;
   border: 0;
-  color: #748178;
+  color: var(--text-secondary);
   font-size: 8px;
   padding: 0;
   margin-bottom: 15px;
@@ -1174,7 +1176,7 @@ button {
 }
 .detail-metrics span {
   font-size: 7px;
-  color: #68746b;
+  color: var(--text-muted);
 }
 .detail-metrics strong {
   font-size: 18px;
@@ -1218,7 +1220,8 @@ button {
   padding: 3px 5px;
 }
 .connection-card.disconnected {
-  opacity: 0.65;
+  border-color: #222824;
+  background: #0d110e;
 }
 .connection-card.disconnected header > span {
   color: #909991;
@@ -1231,7 +1234,7 @@ button {
 .connection-card p {
   height: 30px;
   margin: 0;
-  color: #657068;
+  color: var(--text-muted);
   font-size: 8px;
   line-height: 1.5;
 }
@@ -1246,11 +1249,11 @@ button {
 .permission-row span {
   display: flex;
   gap: 5px;
-  color: #7a857d;
+  color: var(--text-muted);
   font-size: 7px;
 }
 .permission-row small {
-  color: #4e5951;
+  color: var(--text-muted);
   font-size: 7px;
 }
 .connection-card > button {
@@ -1279,7 +1282,7 @@ button {
 .custom-connection span {
   display: block;
   font-size: 6px;
-  color: #68746b;
+  color: var(--text-subtle);
   margin-bottom: 5px;
 }
 .custom-connection input {
@@ -1315,7 +1318,7 @@ button {
 }
 .privacy-hero p {
   font-size: 8px;
-  color: #718078;
+  color: var(--text-secondary);
   margin: 4px 0 0;
 }
 .privacy-hero > span {
@@ -1372,7 +1375,7 @@ button {
 }
 .privacy-card p {
   height: 26px;
-  color: #667169;
+  color: var(--text-muted);
   font-size: 7px;
   line-height: 1.5;
 }
@@ -1388,7 +1391,7 @@ button {
 }
 .privacy-card footer em {
   font-size: 7px;
-  color: #748078;
+  color: var(--text-muted);
   font-style: normal;
 }
 .permission-table,
@@ -1405,7 +1408,7 @@ button {
 }
 .permission-table header span {
   font-size: 6px;
-  color: #5f6a62;
+  color: var(--text-subtle);
   letter-spacing: 0.15em;
 }
 .permission-table header h3 {
@@ -1414,7 +1417,7 @@ button {
 }
 .permission-table header small {
   font-size: 7px;
-  color: #5f6962;
+  color: var(--text-muted);
 }
 .permission-table > div {
   display: grid;
@@ -1432,7 +1435,7 @@ button {
 .permission-table em,
 .permission-table small {
   font-style: normal;
-  color: #667169;
+  color: var(--text-muted);
 }
 .permission-table button {
   border: 0;
@@ -1470,7 +1473,7 @@ button {
 }
 .setting-row span {
   font-size: 7px;
-  color: #657068;
+  color: var(--text-muted);
 }
 .settings-panel > .primary-button {
   margin-top: 18px;
@@ -1518,7 +1521,7 @@ button {
   color: #d3ddd5;
 }
 .game-brand .brand-copy small {
-  color: #5c6a60;
+  color: var(--text-subtle);
 }
 .player-summary {
   justify-self: end;
@@ -1565,7 +1568,7 @@ button {
 }
 .player-xp span {
   font-size: 6px;
-  color: #67736a;
+  color: var(--text-subtle);
 }
 .xp-bar {
   height: 3px;
@@ -1584,7 +1587,7 @@ button {
   gap: 5px;
   padding: 0 9px;
   border-left: 1px solid #29302b;
-  color: #7f8b82;
+  color: var(--text-muted);
 }
 .game-stat span {
   display: flex;
@@ -1615,11 +1618,11 @@ button {
   box-shadow: 0 0 40px #8cff6608;
 }
 .game-sidebar .nav-label {
-  color: #53704e;
+  color: var(--text-subtle);
 }
 .game-sidebar nav button {
   height: 38px;
-  color: #738079;
+  color: var(--text-secondary);
   font-size: 9px;
   position: relative;
 }
@@ -1655,7 +1658,7 @@ button {
 .streak-card > span {
   font-size: 6px;
   letter-spacing: 0.14em;
-  color: #60705f;
+  color: var(--text-subtle);
 }
 .streak-card strong {
   display: block;
@@ -1678,7 +1681,7 @@ button {
   font-size: 6px;
   font-style: normal;
   border: 1px solid #313b33;
-  color: #657167;
+  color: var(--text-subtle);
 }
 .streak-card i.done {
   color: #071006;
@@ -1692,7 +1695,7 @@ button {
 }
 .streak-card p {
   font-size: 6px;
-  color: #536057;
+  color: var(--text-subtle);
   margin: 6px 0 0;
 }
 .verified-mark {
@@ -1701,7 +1704,7 @@ button {
   display: flex;
   align-items: center;
   gap: 5px;
-  color: #47554a;
+  color: var(--text-subtle);
   font-size: 6px;
   letter-spacing: 0.07em;
 }
@@ -1729,7 +1732,7 @@ button {
 }
 .quest-board header small {
   font-size: 6px;
-  color: #5e745b;
+  color: var(--text-subtle);
   letter-spacing: 0.15em;
 }
 .quest-board h2 {
@@ -1791,14 +1794,14 @@ button {
 }
 .quest-meta small {
   font-size: 6px;
-  color: #576259;
+  color: var(--text-subtle);
 }
 .quest-card h3 {
   font: 600 13px Rajdhani;
   margin: 5px 0 3px;
 }
 .quest-card p {
-  color: #667168;
+  color: var(--text-muted);
   font-size: 7px;
   line-height: 1.45;
   margin: 0;
@@ -1810,7 +1813,7 @@ button {
 }
 .quest-objective span {
   display: block;
-  color: #526058;
+  color: var(--text-subtle);
   font-size: 5px;
   letter-spacing: 0.1em;
 }
@@ -1837,7 +1840,7 @@ button {
 }
 .quest-progress span {
   font-size: 6px;
-  color: #7e8981;
+  color: var(--text-muted);
   text-align: right;
 }
 .quest-card footer {
@@ -1869,14 +1872,14 @@ button {
 .quest-card footer button:disabled,
 .mini-quest button:disabled,
 .journal-card footer button:disabled {
-  color: #647067;
+  color: var(--text-muted);
   background: #161b17;
   border-color: #2b332d;
 }
 .quest-safety {
   display: flex;
   gap: 5px;
-  color: #4b574e;
+  color: var(--text-subtle);
   font-size: 6px;
   line-height: 1.4;
   padding: 5px;
@@ -1906,7 +1909,7 @@ button {
   gap: 18px;
   white-space: nowrap;
   overflow: hidden;
-  color: #69756d;
+  color: var(--text-muted);
   font-size: 7px;
   padding-left: 18px;
 }
@@ -1927,7 +1930,7 @@ button {
 .game-feed > button {
   border: 0;
   background: transparent;
-  color: #536057;
+  color: var(--text-subtle);
   font-size: 6px;
 }
 .world-screen {
@@ -1956,7 +1959,7 @@ button {
 }
 .world-heading p {
   font-size: 8px;
-  color: #657268;
+  color: var(--text-secondary);
   margin: 4px 0;
 }
 .realm-stats {
@@ -1972,7 +1975,7 @@ button {
   display: flex;
   flex-direction: column;
   font-size: 5px;
-  color: #5c695f;
+  color: var(--text-subtle);
   letter-spacing: 0.1em;
 }
 .realm-stats b {
@@ -2188,9 +2191,9 @@ button {
   border: 1px solid #ffb09e;
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
 }
-.territory-node.unexplored {
+.territory-node.unexplored .building {
   filter: grayscale(1);
-  opacity: 0.4;
+  opacity: 0.5;
 }
 .territory-node.unexplored .building {
   filter: none;
@@ -2209,7 +2212,7 @@ button {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: #58655b;
+  color: var(--text-subtle);
   font-size: 5px;
 }
 .map-legend i {
@@ -2277,7 +2280,7 @@ button {
   margin: 3px 0;
 }
 .territory-title p {
-  color: #78847b;
+  color: var(--text-muted);
   font-size: 8px;
   line-height: 1.6;
   max-width: 460px;
@@ -2332,7 +2335,7 @@ button {
 }
 .game-metrics span {
   grid-column: 1/-1;
-  color: #5d6a60;
+  color: var(--text-subtle);
   font-size: 6px;
   letter-spacing: 0.1em;
 }
@@ -2361,7 +2364,7 @@ button {
 }
 .game-section-title b {
   font-size: 5px;
-  color: #758078;
+  color: var(--text-subtle);
 }
 .enemy-card,
 .mini-quest {
@@ -2394,7 +2397,7 @@ button {
 .enemy-card p,
 .mini-quest p {
   font-size: 7px;
-  color: #69756c;
+  color: var(--text-muted);
   line-height: 1.5;
 }
 .boss-health {
@@ -2406,7 +2409,7 @@ button {
 .boss-health span,
 .boss-health b {
   font-size: 5px;
-  color: #a26f65;
+  color: var(--text-muted);
 }
 .boss-health > div {
   height: 4px;
@@ -2439,7 +2442,7 @@ button {
   margin: 3px 0 1px;
 }
 .game-page-heading p {
-  color: #6b776e;
+  color: var(--text-secondary);
   font-size: 8px;
 }
 .game-tabs {
@@ -2453,7 +2456,7 @@ button {
   background: transparent;
   border: 0;
   border-bottom: 2px solid transparent;
-  color: #69756c;
+  color: var(--text-secondary);
   font-size: 7px;
 }
 .game-tabs button.active {
@@ -2490,7 +2493,7 @@ button {
 }
 .journal-card > div:nth-child(2) > span {
   font-size: 6px;
-  color: #9b79d2;
+  color: var(--text-muted);
 }
 .journal-card h3 {
   font: 700 15px Rajdhani;
@@ -2499,7 +2502,7 @@ button {
 .journal-card p,
 .journal-card > div > b {
   display: block;
-  color: #67736a;
+  color: var(--text-muted);
   font-size: 7px;
   line-height: 1.5;
 }
@@ -2566,7 +2569,7 @@ button {
 }
 .boss-card small {
   font-size: 6px;
-  color: #7a665f;
+  color: var(--text-muted);
 }
 .boss-card h3 {
   font: 700 16px Rajdhani;
@@ -2575,7 +2578,7 @@ button {
 .boss-card p {
   height: 23px;
   font-size: 6px;
-  color: #665f5c;
+  color: var(--text-muted);
   line-height: 1.4;
 }
 .boss-card button {
@@ -3056,7 +3059,7 @@ button {
 .companion > span {
   font-size: 5px;
   letter-spacing: 0.13em;
-  color: #5e8484;
+  color: var(--text-muted);
 }
 .companion h3 {
   font: 700 18px Rajdhani;
@@ -3064,7 +3067,7 @@ button {
 }
 .companion p {
   font-size: 7px;
-  color: #5e6b66;
+  color: var(--text-muted);
 }
 .companion > div:nth-of-type(2) {
   display: flex;
@@ -3077,7 +3080,7 @@ button {
 }
 .companion b small {
   display: block;
-  color: #5e6b66;
+  color: var(--text-muted);
   font-size: 5px;
 }
 .companion button {
@@ -3109,7 +3112,7 @@ button {
 }
 .training-panel p {
   font-size: 7px;
-  color: #637067;
+  color: var(--text-muted);
 }
 .training-panel .sparkline {
   position: static;
@@ -3394,7 +3397,7 @@ button {
 }
 .achievement-summary span {
   font-size: 6px;
-  color: #617067;
+  color: var(--text-subtle);
 }
 .achievement-grid {
   display: grid;
@@ -3408,8 +3411,13 @@ button {
   border: 1px solid #29312b;
 }
 .achievement-grid article.locked {
+  border-style: dashed;
+  border-color: #252c27;
+  color: var(--text-muted);
+}
+.achievement-grid article.locked .achievement-medal {
   filter: grayscale(1);
-  opacity: 0.45;
+  opacity: 0.5;
 }
 .achievement-medal {
   width: 65px;
@@ -3435,13 +3443,13 @@ button {
 }
 .achievement-grid p {
   font-size: 7px;
-  color: #69736c;
+  color: var(--text-muted);
 }
 .achievement-grid footer {
   margin-top: 12px;
   padding-top: 8px;
   border-top: 1px solid #252a26;
-  color: #64715f;
+  color: var(--text-muted);
   font-size: 6px;
 }
 .vault-room {
@@ -3504,7 +3512,7 @@ button {
 }
 .trophy p {
   font-size: 6px;
-  color: #667067;
+  color: var(--text-muted);
 }
 .trophy.t1 {
   transform: translateY(-28px);
@@ -3517,7 +3525,7 @@ button {
 }
 .vault-history > span {
   font-size: 6px;
-  color: #617067;
+  color: var(--text-subtle);
 }
 .vault-history > div {
   display: flex;
@@ -3531,7 +3539,7 @@ button {
 .vault-history em {
   flex: 1;
   font-size: 7px;
-  color: #5c675f;
+  color: var(--text-muted);
   font-style: normal;
 }
 .vault-history button {
@@ -3635,7 +3643,7 @@ button {
 }
 .character-preview p {
   font-size: 7px;
-  color: #718078;
+  color: var(--text-muted);
 }
 .loadout {
   padding: 25px;
@@ -3644,7 +3652,7 @@ button {
 .loadout > span {
   display: block;
   margin: 18px 0 8px;
-  color: #66736a;
+  color: var(--text-subtle);
   font-size: 6px;
   letter-spacing: 0.15em;
 }
@@ -3672,7 +3680,7 @@ button {
   padding: 8px;
   background: #121713;
   border: 1px solid #2e3730;
-  color: #6d7970;
+  color: var(--text-secondary);
   font-size: 6px;
 }
 .frame-options button.active {
@@ -3730,7 +3738,7 @@ button {
 }
 .frame-description span {
   font-size: 6px;
-  color: #667169;
+  color: var(--text-muted);
   line-height: 1.5;
 }
 .frame-liquid-metal .avatar-large .visor {
@@ -3947,7 +3955,7 @@ button {
 }
 .game-connection-grid p {
   font-size: 7px;
-  color: #657168;
+  color: var(--text-muted);
 }
 .game-connection-grid button {
   margin-top: 8px;
@@ -3958,8 +3966,8 @@ button {
   padding: 6px;
 }
 .game-connection-grid article.locked {
-  filter: grayscale(1);
-  opacity: 0.55;
+  border-style: dashed;
+  border-color: #252c27;
 }
 
 @media (max-width: 1350px) {
@@ -4881,9 +4889,10 @@ button {
   border-right: 2px solid #ff6758;
   transform: skewX(-22deg);
 }
-.iso-territory.unexplored {
+.iso-territory.unexplored .iso-scene,
+.iso-territory.unexplored .district-platform {
   filter: grayscale(0.75);
-  opacity: 0.38;
+  opacity: 0.45;
 }
 .iso-territory.unexplored .iso-scene {
   filter: none;
@@ -4906,7 +4915,7 @@ button {
 }
 .map-command span {
   font-size: 5px;
-  color: #697970;
+  color: var(--text-subtle);
   letter-spacing: 0.14em;
 }
 .map-command b {
@@ -5036,9 +5045,10 @@ button {
     0 0 5px #000,
     0 0 10px var(--accent);
 }
-.iso-territory.unexplored {
+.iso-territory.unexplored .iso-scene,
+.iso-territory.unexplored .district-platform {
   filter: grayscale(1);
-  opacity: 0.52;
+  opacity: 0.55;
 }
 .iso-territory.unexplored .territory-label small,
 .iso-territory.unexplored .territory-label strong {
@@ -5082,7 +5092,7 @@ button {
   box-shadow: 0 0 6px currentColor;
 }
 .territory-legend .offline {
-  color: #747d77;
+  color: var(--text-subtle);
 }
 .territory-legend .hostile {
   color: #ff6257;
@@ -5179,7 +5189,7 @@ button {
 .search-results > span {
   display: block;
   padding: 4px 7px 7px;
-  color: #637067;
+  color: var(--text-subtle);
   font-size: 6px;
   letter-spacing: 0.15em;
 }
@@ -5210,7 +5220,7 @@ button {
 }
 .search-results small {
   font-size: 6px;
-  color: #5d6961;
+  color: var(--text-muted);
 }
 .search-results em {
   font-style: normal;
@@ -5219,7 +5229,7 @@ button {
 }
 .search-results p {
   padding: 12px;
-  color: #69746c;
+  color: var(--text-muted);
   font-size: 8px;
 }
 .floating-menu {
@@ -5244,7 +5254,7 @@ button {
 }
 .floating-menu header span {
   font-size: 6px;
-  color: #6c786f;
+  color: var(--text-subtle);
 }
 .notification-menu > button {
   width: 100%;
@@ -5282,7 +5292,7 @@ button {
 }
 .notification-menu > button small {
   font-size: 6px;
-  color: #5d6860;
+  color: var(--text-muted);
 }
 .notification-menu footer {
   padding: 7px;
@@ -5361,7 +5371,7 @@ button {
   border-bottom: 1px solid #28312a;
 }
 .app-modal > header span {
-  color: #6e8d69;
+  color: var(--text-muted);
   font-size: 6px;
   letter-spacing: 0.16em;
 }
@@ -5392,7 +5402,7 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #59665d;
+  color: var(--text-subtle);
   font-size: 6px;
 }
 .app-modal > footer > button {
@@ -5424,7 +5434,7 @@ button {
   grid-column: 1/-1;
 }
 .evidence-detail span {
-  color: #627069;
+  color: var(--text-subtle);
   font-size: 6px;
   letter-spacing: 0.12em;
 }
@@ -5446,7 +5456,7 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #5e6a62;
+  color: var(--text-subtle);
   font-size: 6px;
 }
 .modal-activity {
@@ -5472,7 +5482,7 @@ button {
 }
 .modal-activity span,
 .modal-activity em {
-  color: #69756d;
+  color: var(--text-muted);
   font-size: 7px;
   font-style: normal;
 }
@@ -5481,7 +5491,7 @@ button {
 }
 .report-builder > p {
   margin: 0 0 12px;
-  color: #7a877e;
+  color: var(--text-secondary);
   font-size: 8px;
   line-height: 1.6;
 }
@@ -5493,7 +5503,7 @@ button {
   padding: 10px;
   background: #0c110d;
   border: 1px solid #28312a;
-  color: #78847c;
+  color: var(--text-secondary);
   text-align: left;
 }
 .report-builder > button.selected {
@@ -5546,7 +5556,7 @@ button {
 }
 .widget-library span {
   font-size: 6px;
-  color: #647068;
+  color: var(--text-muted);
 }
 .widget-library em {
   font-style: normal;
@@ -5579,7 +5589,7 @@ button {
   padding: 35px;
   text-align: center;
   border: 1px dashed #344039;
-  color: #657168;
+  color: var(--text-muted);
   font-size: 8px;
 }
 .battle-modal .game-primary,
@@ -5675,7 +5685,8 @@ button {
   border-color: #55645a;
 }
 .game-connection-grid article.locked {
-  opacity: 0.72;
+  border-style: dashed;
+  border-color: #252c27;
 }
 .game-connection-grid article.locked .building {
   filter: grayscale(1);
@@ -5713,7 +5724,7 @@ button {
 .dashboard-widget-picker > span {
   display: block;
   padding: 0 8px 8px;
-  color: #5f6c63;
+  color: var(--text-subtle);
   font-size: 6px;
   letter-spacing: 0.15em;
 }
@@ -5726,7 +5737,7 @@ button {
   padding: 10px 8px;
   background: transparent;
   border: 1px solid transparent;
-  color: #77837b;
+  color: var(--text-secondary);
   text-align: left;
 }
 .dashboard-studio > aside > button:hover {
@@ -5748,11 +5759,11 @@ button {
 }
 .dashboard-studio > aside small {
   font-size: 6px;
-  color: #59645d;
+  color: var(--text-muted);
 }
 .dashboard-studio > aside p {
   padding: 12px;
-  color: #5d6961;
+  color: var(--text-muted);
   font-size: 7px;
   line-height: 1.6;
 }
@@ -5772,7 +5783,7 @@ button {
 }
 .dashboard-studio > section > header span {
   display: block;
-  color: #647168;
+  color: var(--text-subtle);
   font-size: 6px;
   letter-spacing: 0.14em;
 }
@@ -5795,7 +5806,7 @@ button {
   height: 35px;
   resize: none;
   padding: 6px 0;
-  color: #7d8980;
+  color: var(--text-muted);
   font: 8px/1.5 Inter;
 }
 .dashboard-studio > section > header > div:last-child {
@@ -5823,7 +5834,7 @@ button {
   padding: 6px 8px;
   background: #111612;
   border: 1px solid #2d3530;
-  color: #667169;
+  color: var(--text-muted);
   font-size: 6px;
 }
 .dashboard-widget-picker button.selected {
@@ -5856,7 +5867,7 @@ button {
 }
 .custom-dashboard-preview article > span {
   font-size: 5px;
-  color: #617067;
+  color: var(--text-subtle);
   letter-spacing: 0.12em;
 }
 .custom-dashboard-preview h3 {
@@ -5875,7 +5886,7 @@ button {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: #5f6b63;
+  color: var(--text-muted);
 }
 .empty-dashboard h3 {
   font: 600 16px Rajdhani;
@@ -6033,13 +6044,13 @@ button {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  opacity: 0.5;
+  color: var(--text-muted);
 }
 .start-here li.now {
-  opacity: 1;
+  color: var(--text-primary);
 }
 .start-here li.done {
-  opacity: 0.8;
+  color: var(--text-secondary);
 }
 .start-here li b {
   flex: none;
@@ -6168,7 +6179,7 @@ button {
   font-size: 12px;
 }
 .empty-state svg {
-  color: #5c8a58;
+  color: var(--text-muted);
 }
 
 /* 1.5.0: status pills — Tracking / Not connected / No connector yet must look different at a glance (shape + colour + word) */
@@ -6270,7 +6281,7 @@ button {
   border-color: #6b5a22;
 }
 .connection-card.state-noconnector {
-  opacity: 0.6;
+  border-color: #252c27;
   background: repeating-linear-gradient(135deg, #0f1210 0 10px, #121613 10px 20px);
 }
 .connection-card.state-error {
@@ -6376,7 +6387,7 @@ button {
 }
 .folder-card .folder-stats span {
   font-size: 9px;
-  color: #7f8a83;
+  color: var(--text-subtle);
   letter-spacing: 0.06em;
 }
 .folder-card .folder-stats strong {
@@ -6468,7 +6479,7 @@ button {
   margin: 8px 0;
 }
 .report-source small {
-  color: #7f8a83;
+  color: var(--text-muted);
   font-size: 10px;
 }
 .report-source table {
@@ -6484,7 +6495,7 @@ button {
   border-bottom: 1px solid #222a24;
 }
 .report-source th {
-  color: #7f8a83;
+  color: var(--text-muted);
   font-weight: 600;
 }
 .app-modal.wide {
@@ -6530,7 +6541,7 @@ button {
 .funnel-steps > i {
   align-self: center;
   font-style: normal;
-  color: #5c8a58;
+  color: var(--text-muted);
   font-size: 18px;
 }
 .funnel-steps > div {
@@ -6551,7 +6562,7 @@ button {
 }
 .funnel-steps small {
   font-size: 10px;
-  color: #7f8a83;
+  color: var(--text-muted);
 }
 .sources-page .connection-card header {
   align-items: center;
@@ -6573,4 +6584,37 @@ button {
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 10px;
   margin-top: 8px;
+}
+
+/* Semantic locked/unavailable states (avoiding container-wide opacity dimming on readable text) */
+.boss-card-locked {
+  border-color: #242a26;
+  background: #0b0e0c;
+}
+.boss-card-locked .boss-art {
+  opacity: 0.55;
+  filter: grayscale(0.6);
+}
+.boss-card-locked small,
+.boss-card-locked p {
+  color: var(--text-muted);
+}
+.boss-health-unavailable span,
+.boss-health-unavailable b {
+  color: var(--text-subtle);
+}
+.boss-health-unavailable > div {
+  background: #222824;
+}
+.achievement-card-empty {
+  border-style: dashed;
+  border-color: #252c27;
+  background: #0c100d;
+}
+.achievement-card-empty h3 {
+  color: var(--text-secondary);
+}
+.achievement-card-empty p,
+.achievement-card-empty .rarity {
+  color: var(--text-muted);
 }
