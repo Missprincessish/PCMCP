@@ -13,8 +13,8 @@ _append_locks_guard = threading.Lock()
 _append_locks: dict[str, threading.Lock] = {}
 
 
-def _get_append_lock(path: Path) -> threading.Lock:
-    key = str(path.resolve())
+def _lock_for_path(path: Path) -> threading.Lock:
+    key = os.path.realpath(path)
     with _append_locks_guard:
         lock = _append_locks.get(key)
         if lock is None:
@@ -79,16 +79,16 @@ def atomic_write_json(path, obj) -> None:
 
 
 def append_jsonl_batch(path, objs) -> None:
-    """Append multiple JSON lines and fsync once, so a batch of events survives power loss."""
-    lines = [json.dumps(obj, sort_keys=True, ensure_ascii=False) + "\n" for obj in objs]
-    if not lines:
+    """Append multiple JSON lines in one write and fsync once per batch."""
+    items = list(objs)
+    if not items:
         return
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    payload = "".join(lines)
-    with _get_append_lock(p):
+    data = "".join(json.dumps(obj, sort_keys=True, ensure_ascii=False) + "\n" for obj in items)
+    with _lock_for_path(p):
         with open(p, "a", encoding="utf-8") as f:
-            f.write(payload)
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
 
@@ -135,4 +135,7 @@ def safe_id(s) -> bool:
 
 
 def to_posix_rel(path, root) -> str:
-    return Path(os.path.relpath(path, root)).as_posix()
+    try:
+        return Path(os.path.relpath(path, root)).as_posix()
+    except ValueError:
+        return Path(os.path.abspath(path)).as_posix()
