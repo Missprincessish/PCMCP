@@ -34,6 +34,7 @@ import {
   RealCharacter,
   RealGameSetup,
 } from "./pcmcp/game-real";
+import { DisclosureButton, ToggleSwitch } from "./pcmcp/controls";
 
 type Mode = "professional" | "sidequest";
 type TerritoryId =
@@ -303,17 +304,24 @@ function BrandCopy() {
 
 function ModeSwitch({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void }) {
   return (
-    <div className="mode-switch">
+    <div className="mode-switch" role="group" aria-label="Dashboard mode">
       <button
+        type="button"
         className={mode === "professional" ? "active" : ""}
+        aria-pressed={mode === "professional"}
         onClick={() => setMode("professional")}
       >
         Professional
       </button>
-      <button className={mode === "sidequest" ? "active" : ""} onClick={() => setMode("sidequest")}>
+      <button
+        type="button"
+        className={mode === "sidequest" ? "active" : ""}
+        aria-pressed={mode === "sidequest"}
+        onClick={() => setMode("sidequest")}
+      >
         <Icon name="sword" size={14} /> SideQuest
       </button>
-      <span className={`mode-glider ${mode}`} />
+      <span className={`mode-glider ${mode}`} aria-hidden="true" />
     </div>
   );
 }
@@ -789,11 +797,15 @@ function Professional(p: ProfessionalProps) {
           <div className={`global-search ${p.searchOpen ? "open" : ""}`}>
             <Icon name="search" size={16} />
             <input
+              role="combobox"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onFocus={() => p.setSearchOpen(true)}
               onClick={() => p.setSearchOpen(true)}
               placeholder="Search analytics, services, actions..."
+              aria-label="Search analytics, services, and actions"
+              aria-expanded={p.searchOpen}
+              aria-controls="global-search-results"
             />
             <kbd>⌘ K</kbd>
             {p.searchOpen && (
@@ -827,16 +839,18 @@ function Professional(p: ProfessionalProps) {
             <i /> {live.liveCount} live
           </div>
           <div className="top-menu-wrap">
-            <button
+            <DisclosureButton
               className={`icon-button ${unread ? "has-dot" : ""}`}
+              label="Notifications"
+              expanded={p.notificationOpen}
+              controlsId="notification-menu"
               onClick={() => {
                 p.setNotificationOpen(!p.notificationOpen);
                 p.setProfileOpen(false);
               }}
-              aria-label="Notifications"
             >
               <Icon name="bell" />
-            </button>
+            </DisclosureButton>
             {p.notificationOpen && (
               <NotificationMenu
                 unread={unread}
@@ -848,15 +862,18 @@ function Professional(p: ProfessionalProps) {
             )}
           </div>
           <div className="top-menu-wrap">
-            <button
+            <DisclosureButton
               className="avatar small"
+              label="Account and connection menu"
+              expanded={p.profileOpen}
+              controlsId="profile-menu"
               onClick={() => {
                 p.setProfileOpen(!p.profileOpen);
                 p.setNotificationOpen(false);
               }}
             >
               YOU
-            </button>
+            </DisclosureButton>
             {p.profileOpen && (
               <ProfileMenu
                 openModal={p.openModal}
@@ -869,14 +886,16 @@ function Professional(p: ProfessionalProps) {
       </header>
 
       <aside className="pro-sidebar">
-        <button
+        <DisclosureButton
           className="collapse-button"
+          label={p.sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+          expanded={p.sidebarOpen}
+          controlsId="pro-sidebar-nav"
           onClick={() => p.setSidebarOpen(!p.sidebarOpen)}
-          aria-label="Collapse sidebar"
         >
           ‹
-        </button>
-        <nav>
+        </DisclosureButton>
+        <nav id="pro-sidebar-nav">
           <span className="nav-label">COMMAND CENTER</span>
           {proNav.map(([name, icon], index) => {
             const territory = territories.find((t) => t.proName === name);
@@ -978,10 +997,16 @@ function Professional(p: ProfessionalProps) {
       </main>
 
       <aside className="intel-panel">
-        <button className="intel-toggle" onClick={() => p.setIntelOpen(!p.intelOpen)}>
+        <DisclosureButton
+          className="intel-toggle"
+          label={p.intelOpen ? "Collapse Signal Center" : "Expand Signal Center"}
+          expanded={p.intelOpen}
+          controlsId="signal-center-panel"
+          onClick={() => p.setIntelOpen(!p.intelOpen)}
+        >
           {p.intelOpen ? "›" : "‹"}
-        </button>
-        <div className="intel-content">
+        </DisclosureButton>
+        <div id="signal-center-panel" className="intel-content">
           <div className="panel-heading">
             <div>
               <small>FROM YOUR PCMCP</small>
@@ -2374,13 +2399,12 @@ function PrivacyCard({
                   : "shield"
           }
         />
-        <button
-          className={`toggle ${enabled ? "on" : ""}`}
-          onClick={() => setEnabled?.(!enabled)}
+        <ToggleSwitch
+          checked={enabled}
+          onChange={setEnabled}
           disabled={!setEnabled}
-        >
-          <i />
-        </button>
+          label={title}
+        />
       </div>
       <h3>{title}</h3>
       <p>{detail}</p>
@@ -2480,9 +2504,7 @@ function SettingRow({
         <b>{title}</b>
         <span>{detail}</span>
       </div>
-      <button className={`toggle ${value ? "on" : ""}`} onClick={() => setValue?.(!value)}>
-        <i />
-      </button>
+      <ToggleSwitch checked={value} onChange={setValue} label={title} />
     </div>
   );
 }
@@ -3032,7 +3054,7 @@ function SearchResults({
     .filter((x) => !query || `${x.name} ${x.detail}`.toLowerCase().includes(query.toLowerCase()))
     .slice(0, 6);
   return (
-    <div className="search-results">
+    <div id="global-search-results" className="search-results">
       <span>{query ? "SEARCH RESULTS" : "QUICK NAVIGATION"}</span>
       {matches.map((x) => (
         <button key={x.name} onMouseDown={(e) => e.preventDefault()} onClick={x.action}>
@@ -3070,7 +3092,7 @@ function NotificationMenu({
   const live = useLive();
   const notes = live.status === "paired" ? live.notifications : [];
   return (
-    <div className="floating-menu notification-menu">
+    <div id="notification-menu" className="floating-menu notification-menu">
       <header>
         <b>Notifications</b>
         <span>{unread} unread</span>
@@ -3112,7 +3134,7 @@ function ProfileMenu({
 }) {
   const L = useLive();
   return (
-    <div className="floating-menu profile-menu">
+    <div id="profile-menu" className="floating-menu profile-menu">
       <header>
         <div className="avatar small" style={{ fontSize: 9 }}>
           YOU
