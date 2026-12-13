@@ -15,9 +15,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC, UI = ROOT / "ui_src", ROOT / "pcmcp_swarm" / "analytics" / "ui"
+CANONICAL_CLIENT = ROOT / "pcmcp_swarm" / "analytics" / "frontend" / "pcmcp-client.js"
+DUPLICATE_CLIENT = SRC / "src" / "pcmcp" / "pcmcp-client.js"
+
+
+def verify_single_source_client():
+    if not CANONICAL_CLIENT.is_file():
+        raise SystemExit(f"canonical client missing: {CANONICAL_CLIENT}")
+    if DUPLICATE_CLIENT.exists():
+        raise SystemExit(f"duplicate client found at {DUPLICATE_CLIENT}; ui_src must import @pcmcp-client from {CANONICAL_CLIENT}")
 
 
 def main():
+    verify_single_source_client()
     if "--no-build" not in sys.argv:
         import os
         env = {k: v for k, v in os.environ.items() if k != "FIGMA_PUBLIC_URL"}    # shipped UI is served from /
