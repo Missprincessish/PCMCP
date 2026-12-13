@@ -6,6 +6,7 @@ import { SourcesPage } from './pcmcp/sources'
 import { usePref, P, blip, quip, greeting, askNotifyPermission } from './pcmcp/prefs'
 import { buildReport } from './pcmcp/report'
 import { RealQuestBoard, RealQuestJournal, RealBossBattles, RealGameFeed, RealGameConnections, RealCompanions, RealAchievements, RealTrophyVault, RealTerritoryDetail, RealCharacter, RealGameSetup } from './pcmcp/game-real'
+import { DisclosureButton, ToggleSwitch } from './pcmcp/controls'
 
 type Mode = 'professional' | 'sidequest'
 type TerritoryId = 'system' | 'files' | 'developer' | 'ai' | 'youtube' | 'ads' | 'github' | 'business'
@@ -105,10 +106,10 @@ function BrandCopy() {
 
 function ModeSwitch({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void }) {
   return (
-    <div className="mode-switch">
-      <button className={mode === 'professional' ? 'active' : ''} onClick={() => setMode('professional')}>Professional</button>
-      <button className={mode === 'sidequest' ? 'active' : ''} onClick={() => setMode('sidequest')}><Icon name="sword" size={14} /> SideQuest</button>
-      <span className={`mode-glider ${mode}`} />
+    <div className="mode-switch" role="group" aria-label="Dashboard mode">
+      <button type="button" className={mode === 'professional' ? 'active' : ''} aria-pressed={mode === 'professional'} onClick={() => setMode('professional')}>Professional</button>
+      <button type="button" className={mode === 'sidequest' ? 'active' : ''} aria-pressed={mode === 'sidequest'} onClick={() => setMode('sidequest')}><Icon name="sword" size={14} /> SideQuest</button>
+      <span className={`mode-glider ${mode}`} aria-hidden="true" />
     </div>
   )
 }
@@ -377,23 +378,23 @@ function Professional(p: ProfessionalProps) {
         <button className="brand" onClick={() => { p.setView('overview'); p.setSelectedTerritory(null); setActiveNav('Overview'); closeDrawers() }}><Logo /><BrandCopy /></button>
           <div className="mode-brand-group"><ModeSwitch mode="professional" setMode={p.setMode} /><span className="demo-data-badge">{live.status === 'paired' ? `REAL DATA ONLY · ${live.liveCount} LIVE` : 'REAL DATA ONLY · NOT CONNECTED'}</span></div>
         <div className="top-actions">
-          <div className={`global-search ${p.searchOpen ? 'open' : ''}`}><Icon name="search" size={16} /><input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onFocus={() => p.setSearchOpen(true)} onClick={()=>p.setSearchOpen(true)} placeholder="Search analytics, services, actions..." /><kbd>⌘ K</kbd>{p.searchOpen&&<SearchResults query={searchQuery} select={(name)=>{selectNav(name);setSearchQuery('');p.setSearchOpen(false)}} openSystem={(view)=>{p.setView(view);setSearchQuery('');p.setSearchOpen(false)}}/>}</div>
+          <div className={`global-search ${p.searchOpen ? 'open' : ''}`}><Icon name="search" size={16} /><input role="combobox" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onFocus={() => p.setSearchOpen(true)} onClick={()=>p.setSearchOpen(true)} placeholder="Search analytics, services, actions..." aria-label="Search analytics, services, and actions" aria-expanded={p.searchOpen} aria-controls="global-search-results" /><kbd>⌘ K</kbd>{p.searchOpen&&<SearchResults query={searchQuery} select={(name)=>{selectNav(name);setSearchQuery('');p.setSearchOpen(false)}} openSystem={(view)=>{p.setView(view);setSearchQuery('');p.setSearchOpen(false)}}/>}</div>
           <select className="date-select" value={p.range} onChange={e => p.setRange(e.target.value)} aria-label="Date range">
             <option>7 days</option><option>30 days</option><option>90 days</option><option>12 months</option>
           </select>
           <div className="sync-status"><i /> {live.liveCount} live</div>
-          <button type="button" className={`icon-button panel-toggle ${sidebarExpanded ? 'panel-active' : ''}`} onClick={toggleSidebar} aria-label="Toggle Left Sidebar" aria-expanded={sidebarExpanded} title="Toggle Left Sidebar"><Icon name="panelLeft" size={16} /></button>
-          <button type="button" className={`icon-button panel-toggle ${intelExpanded ? 'panel-active' : ''}`} onClick={toggleIntel} aria-label="Toggle Signal Center" aria-expanded={intelExpanded} title="Toggle Signal Center"><Icon name="panelRight" size={16} /></button>
-          <div className="top-menu-wrap"><button className={`icon-button ${unread?'has-dot':''}`} onClick={()=>{p.setNotificationOpen(!p.notificationOpen);p.setProfileOpen(false)}} aria-label="Notifications"><Icon name="bell" /></button>{p.notificationOpen&&<NotificationMenu unread={unread} markRead={()=>{ if (newest) setSeenAt(newest) }} openModal={p.openModal}/>}</div>
-          <div className="top-menu-wrap"><button className="avatar small" onClick={()=>{p.setProfileOpen(!p.profileOpen);p.setNotificationOpen(false)}}>YOU</button>{p.profileOpen&&<ProfileMenu openModal={p.openModal} close={()=>p.setProfileOpen(false)} connectionCount={p.connectedIds.length}/>}</div>
+          <button type="button" className={`icon-button panel-toggle ${sidebarExpanded ? 'panel-active' : ''}`} onClick={toggleSidebar} aria-label="Toggle Left Sidebar" aria-expanded={sidebarExpanded} aria-controls="pro-sidebar-nav" title="Toggle Left Sidebar"><Icon name="panelLeft" size={16} /></button>
+          <button type="button" className={`icon-button panel-toggle ${intelExpanded ? 'panel-active' : ''}`} onClick={toggleIntel} aria-label="Toggle Signal Center" aria-expanded={intelExpanded} aria-controls="signal-center-panel" title="Toggle Signal Center"><Icon name="panelRight" size={16} /></button>
+          <div className="top-menu-wrap"><DisclosureButton className={`icon-button ${unread?'has-dot':''}`} label="Notifications" expanded={p.notificationOpen} controlsId="notification-menu" onClick={()=>{p.setNotificationOpen(!p.notificationOpen);p.setProfileOpen(false)}}><Icon name="bell" /></DisclosureButton>{p.notificationOpen&&<NotificationMenu unread={unread} markRead={()=>{ if (newest) setSeenAt(newest) }} openModal={p.openModal}/>}</div>
+          <div className="top-menu-wrap"><DisclosureButton className="avatar small" label="Account and connection menu" expanded={p.profileOpen} controlsId="profile-menu" onClick={()=>{p.setProfileOpen(!p.profileOpen);p.setNotificationOpen(false)}}>YOU</DisclosureButton>{p.profileOpen&&<ProfileMenu openModal={p.openModal} close={()=>p.setProfileOpen(false)} connectionCount={p.connectedIds.length}/>}</div>
         </div>
       </header>
 
       {hasOpenDrawer && <div className="drawer-backdrop" onClick={closeDrawers} aria-hidden="true" />}
 
       <aside className={`pro-sidebar ${isMobileNav && sidebarDrawerOpen ? 'drawer-open' : ''}`}>
-        <button className="collapse-button" onClick={toggleSidebar} aria-label={isMobileNav ? 'Close sidebar' : 'Collapse sidebar'}>{isMobileNav ? '×' : '‹'}</button>
-        <nav>
+        <DisclosureButton className="collapse-button" label={isMobileNav ? (sidebarDrawerOpen ? 'Close sidebar' : 'Open sidebar') : (p.sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar')} expanded={sidebarExpanded} controlsId="pro-sidebar-nav" onClick={toggleSidebar}>{isMobileNav ? '×' : '‹'}</DisclosureButton>
+        <nav id="pro-sidebar-nav">
           <span className="nav-label">COMMAND CENTER</span>
           {proNav.map(([name, icon], index) => {
             const territory = territories.find(t => t.proName === name)
@@ -423,8 +424,8 @@ function Professional(p: ProfessionalProps) {
       </main>
 
       <aside className={`intel-panel ${isCompactIntel && intelDrawerOpen ? 'drawer-open' : ''}`}>
-        <button className="intel-toggle" onClick={toggleIntel} aria-label={isCompactIntel ? 'Close Signal Center' : 'Toggle Signal Center'}>{isCompactIntel ? '×' : (p.intelOpen ? '›' : '‹')}</button>
-        <div className="intel-content">
+        <DisclosureButton className="intel-toggle" label={isCompactIntel ? (intelDrawerOpen ? 'Close Signal Center' : 'Open Signal Center') : (p.intelOpen ? 'Collapse Signal Center' : 'Expand Signal Center')} expanded={intelExpanded} controlsId="signal-center-panel" onClick={toggleIntel}>{isCompactIntel ? '×' : (p.intelOpen ? '›' : '‹')}</DisclosureButton>
+        <div id="signal-center-panel" className="intel-content">
           <div className="panel-heading"><div><small>FROM YOUR PCMCP</small><h3>Signal Center</h3></div><span className="live-pulse">{live.status === 'paired' ? 'LIVE' : 'OFFLINE'}</span></div>
           <section className="intel-section"><div className="section-title"><span>READING NOW</span><b>{live.liveCount}</b></div>
             {live.liveCount ? <p className="real-note">{LIVE_TERRITORIES().filter(t => live.liveFor(t.id)).map(t => t.proName).join(', ')}</p> : <EmptyState title="Nothing is being read" text="Connect a source to fill this." />}</section>
@@ -570,7 +571,7 @@ function PrivacyDashboard({ notify, openModal , showDemo}: { notify: (s: string)
 }
 
 function PrivacyCard({ title, detail, amount, enabled, setEnabled }: { title: string; detail: string; amount: string; enabled: boolean; setEnabled?: (v:boolean)=>void }) {
-  return <article className="privacy-card"><div><Icon name={title.includes('Local')?'folder':title.includes('External')?'plug':title.includes('telemetry')?'pulse':'shield'}/><button className={`toggle ${enabled?'on':''}`} onClick={()=>setEnabled?.(!enabled)} disabled={!setEnabled}><i/></button></div><h3>{title}</h3><p>{detail}</p><footer><span>{amount}</span><em>{enabled?'Enabled':'Disabled'}</em></footer></article>
+  return <article className="privacy-card"><div><Icon name={title.includes('Local')?'folder':title.includes('External')?'plug':title.includes('telemetry')?'pulse':'shield'}/><ToggleSwitch checked={enabled} onChange={setEnabled} disabled={!setEnabled} label={title} /></div><h3>{title}</h3><p>{detail}</p><footer><span>{amount}</span><em>{enabled?'Enabled':'Disabled'}</em></footer></article>
 }
 
 function Settings({ notify }: { notify: (s:string)=>void }) {
@@ -582,7 +583,7 @@ function Settings({ notify }: { notify: (s:string)=>void }) {
 }
 
 function SettingRow({title,detail,value,setValue}:{title:string;detail:string;value:boolean;setValue?:(v:boolean)=>void}) {
-  return <div className="setting-row"><div><b>{title}</b><span>{detail}</span></div><button className={`toggle ${value?'on':''}`} onClick={()=>setValue?.(!value)}><i/></button></div>
+  return <div className="setting-row"><div><b>{title}</b><span>{detail}</span></div><ToggleSwitch checked={value} onChange={setValue} label={title} /></div>
 }
 
 type SideProps = {
@@ -661,13 +662,13 @@ function EvidenceDetail({source,metric,value,recommendation}:{source:string;metr
 function SearchResults({query,select,openSystem}:{query:string;select:(s:string)=>void;openSystem:(v:ProView)=>void}) {
   const options=[...territories.map(t=>({name:t.proName,detail:t.name,action:()=>select(t.proName)})),{name:'Connection manager',detail:'Sources and custom MCP servers',action:()=>openSystem('connections')},{name:'Privacy & permissions',detail:'Data boundaries and telemetry',action:()=>openSystem('privacy')},{name:'Settings',detail:'Experience and notifications',action:()=>openSystem('settings')}]
   const matches=options.filter(x=>!query||`${x.name} ${x.detail}`.toLowerCase().includes(query.toLowerCase())).slice(0,6)
-  return <div className="search-results"><span>{query?'SEARCH RESULTS':'QUICK NAVIGATION'}</span>{matches.map(x=><button key={x.name} onMouseDown={e=>e.preventDefault()} onClick={x.action}><Icon name={x.name.includes('Privacy')?'shield':x.name.includes('Connection')?'plug':'search'} size={14}/><div><b>{x.name}</b><small>{x.detail}</small></div><em>↵</em></button>)}{!matches.length&&<p>No matching analytics or actions.</p>}</div>
+  return <div id="global-search-results" className="search-results"><span>{query?'SEARCH RESULTS':'QUICK NAVIGATION'}</span>{matches.map(x=><button key={x.name} onMouseDown={e=>e.preventDefault()} onClick={x.action}><Icon name={x.name.includes('Privacy')?'shield':x.name.includes('Connection')?'plug':'search'} size={14}/><div><b>{x.name}</b><small>{x.detail}</small></div><em>↵</em></button>)}{!matches.length&&<p>No matching analytics or actions.</p>}</div>
 }
 
 function NotificationMenu({unread,markRead,openModal}:{unread:number;markRead:()=>void;openModal:(m:ModalState)=>void}) {
   const live = useLive()
   const notes = live.status === 'paired' ? live.notifications : []
-  return <div className="floating-menu notification-menu"><header><b>Notifications</b><span>{unread} unread</span></header>
+  return <div id="notification-menu" className="floating-menu notification-menu"><header><b>Notifications</b><span>{unread} unread</span></header>
     {notes.length
       ? <div style={{padding:'12px 14px',display:'grid',gap:10}}>{notes.map((n:any)=><div key={n.id}><b>{n.title}</b><small style={{display:'block',opacity:.75,marginTop:2}}>{n.detail}</small><small style={{opacity:.6}}>{ago(n.at)} · LIVE</small></div>)}</div>
       : <div style={{padding:'12px 14px'}}><b>No notifications right now</b><small style={{display:'block',opacity:.75,marginTop:4}}>When a watch rule fires or a connection can't be read, it is listed here. Nothing is simulated in this menu.</small></div>}
@@ -676,7 +677,7 @@ function NotificationMenu({unread,markRead,openModal}:{unread:number;markRead:()
 
 function ProfileMenu({openModal,close,connectionCount}:{openModal:(m:ModalState)=>void;close:()=>void;connectionCount:number}) {
   const L = useLive()
-  return <div className="floating-menu profile-menu"><header><div className="avatar small" style={{fontSize:9}}>YOU</div><div><b>This computer</b><span>{L.status==='paired'?'Paired with your PCMCP':'Not paired yet'}</span></div></header>
+  return <div id="profile-menu" className="floating-menu profile-menu"><header><div className="avatar small" style={{fontSize:9}}>YOU</div><div><b>This computer</b><span>{L.status==='paired'?'Paired with your PCMCP':'Not paired yet'}</span></div></header>
     <button onClick={()=>{openModal({live:true,eyebrow:'YOUR PCMCP',title:'Connection details',content:<EvidenceDetail source="PCMCP on this computer" metric="Connections set up" value={L.status==='paired'?String(L.connections.length):'not paired'} recommendation={L.status==='paired'?(L.manage?'This page can look and add, change and remove connections. Nothing leaves this computer.':'This page can only look. Use Allow adding connections to add one.'):'Press Pair with PCMCP on the Overview page.'}/>});close()}}><Icon name="grid" size={14}/> Connection details</button>
     <button disabled={L.status!=='paired'} onClick={()=>{L.unpair();close()}}><Icon name="lock" size={14}/> Unpair this page</button></div>
 }
