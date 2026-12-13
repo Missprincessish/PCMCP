@@ -542,6 +542,9 @@ def handle(req: dict, session: McpSession | None = None) -> dict | None:
     return resp
 
 
+_UNPATCHED_HANDLE = handle
+
+
 def _server_version() -> str:
     """The installed package version (single source of truth: pyproject.toml via package metadata). Source checkout: read pyproject."""
     try:
@@ -559,18 +562,23 @@ def _server_version() -> str:
 
 def _handle(req: dict, session: McpSession | None = None) -> dict | None:
     if not isinstance(req, dict):
-        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
-    if "method" not in req:                   # client response or malformed message: never reply
-        if session is not None and "id" in req and ("result" in req or "error" in req):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected JSON object"}}
+    if "method" not in req and "id" in req and ("result" in req or "error" in req):
+        if session is not None:
             session.handle_response(req)
         return None
-    method, rid = req.get("method"), req.get("id")
     if "id" not in req:                       # notification: dispatch, no response ever
-        if session is not None:
+        method = req.get("method")
+        if session is not None and isinstance(method, str):
             session.on_notification(method)
         return None
+    method, rid = req.get("method"), req.get("id")
+    if not isinstance(method, str):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "invalid request: method must be a string"}}
     if method == "initialize":
-        params = req.get("params") if isinstance(req.get("params"), dict) else {}
+        params = req.get("params", {})
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
         if session is not None:
             session.on_initialize(params)
         want = params.get("protocolVersion", "")
@@ -603,7 +611,10 @@ def _handle(req: dict, session: McpSession | None = None) -> dict | None:
                               "description": "The most recently saved plan, rendered.", "mimeType": "text/plain"})
         return {"jsonrpc": "2.0", "id": rid, "result": {"resources": resources}}
     if method == "resources/read":
-        uri = req.get("params", {}).get("uri", "")
+        params = req.get("params", {})
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        uri = params.get("uri", "")
         _, paths = _ctx()
         try:
             if uri == "pcmcp://registry":
@@ -620,7 +631,15 @@ def _handle(req: dict, session: McpSession | None = None) -> dict | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {"contents": [{"uri": uri, "mimeType": "text/plain", "text": text}]}}
     if method == "tools/call":
         params = req.get("params", {})
-        name, args = params.get("name"), params.get("arguments") or {}
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        name = params.get("name")
+        if not isinstance(name, str):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: tool name must be a string"}}
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}}
+        args = raw_args if raw_args is not None else {}
         fn, required = HANDLERS.get(name, (None, ()))
         if fn is None:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool: {name}"}}
@@ -659,13 +678,28 @@ def serve(stdin=None, stdout=None) -> int:
         line = line.strip()
         if not line:
             continue
+        req = None
         try:
             req = json.loads(line)
         except json.JSONDecodeError as e:
             req = None
             resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
         else:
-            resp = handle(req, session=session)
+            try:
+                if handle is _UNPATCHED_HANDLE:
+                    resp = handle(req, session=session)
+                else:
+                    try:
+                        resp = handle(req, session=session)
+                    except TypeError:
+                        resp = handle(req)
+            except Exception as e:
+                sys.stderr.write(f"pcmcp-mcp: internal error: {type(e).__name__}\n")
+                if isinstance(req, dict) and ("id" not in req or ("method" not in req and ("result" in req or "error" in req))):
+                    resp = None
+                else:
+                    rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), (str, int)) and not isinstance(req.get("id"), bool) else None
+                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "internal error"}}
         if resp is not None:
             out_stream.write(json.dumps(resp) + "\n")
             out_stream.flush()
