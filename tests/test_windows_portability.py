@@ -79,6 +79,45 @@ class WindowsPortabilityTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Windows"):
                 drive_selftest.approve_tty({"PCMCP_TEST_TMP": tempfile.gettempdir()}, Path("cfg.json"), "abcd1234", Path("p.json"), [])
 
+    def test_port_holder_uses_netstat_and_powershell_on_windows(self):
+        import subprocess
+        from pcmcp_swarm.analytics import api
+
+        netstat_out = (
+            "  Proto  Local Address          Foreign Address        State           PID\n"
+            "  TCP    127.0.0.1:18765        0.0.0.0:0              LISTENING       4321\n"
+        )
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[0] == "netstat":
+                return subprocess.CompletedProcess(cmd, 0, stdout=netstat_out, stderr="")
+            if cmd[0] == "powershell":
+                return subprocess.CompletedProcess(cmd, 0, stdout="C:\\Python312\\python.exe -m pcmcp_swarm analytics serve\n", stderr="")
+            raise AssertionError(f"Unexpected command on Windows: {cmd}")
+
+        with patch.object(os, "name", "nt"), \
+                patch("subprocess.run", side_effect=fake_run), \
+                patch("urllib.request.urlopen", side_effect=OSError("refused")):
+            h = api.port_holder(18765)
+        self.assertIsNotNone(h)
+        self.assertEqual(h["pid"], 4321)
+        self.assertTrue(h["pcmcp"])
+
+        def fake_run_other(cmd, *args, **kwargs):
+            if cmd[0] == "netstat":
+                return subprocess.CompletedProcess(cmd, 0, stdout=netstat_out, stderr="")
+            if cmd[0] == "powershell":
+                return subprocess.CompletedProcess(cmd, 0, stdout="C:\\Program Files\\Other\\app.exe\n", stderr="")
+            raise AssertionError(f"Unexpected command on Windows: {cmd}")
+
+        with patch.object(os, "name", "nt"), \
+                patch("subprocess.run", side_effect=fake_run_other), \
+                patch("urllib.request.urlopen", side_effect=OSError("refused")):
+            h2 = api.port_holder(18765)
+        self.assertIsNotNone(h2)
+        self.assertEqual(h2["pid"], 4321)
+        self.assertFalse(h2["pcmcp"])
+
 
 if __name__ == "__main__":
     unittest.main()

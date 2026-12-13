@@ -762,21 +762,44 @@ def _auto_collect(srv, hours, stop, first_delay=60, period=None):
 
 def port_holder(port: int) -> dict | None:
     """Who is listening on 127.0.0.1:<port>? {"pid", "command", "pcmcp": bool, "version"} or None if nobody.
-    Uses lsof/ps (macOS and Linux). 'pcmcp' is true only when the process command line runs pcmcp_swarm or pcmcp."""
+    Uses lsof/ps (macOS and Linux) or netstat/PowerShell (Windows).
+    'pcmcp' is true only when the process command line runs pcmcp_swarm or pcmcp."""
     import json as _json
+    import os as _os
     import subprocess
     import urllib.request
-    try:
-        out = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True, timeout=5).stdout.split()
-    except (OSError, subprocess.SubprocessError):
-        out = []
-    pid = int(out[0]) if out and out[0].isdigit() else None
+    pid = None
     cmd = ""
-    if pid:
+    if _os.name == "nt":
         try:
-            cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+            ns = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=5).stdout
         except (OSError, subprocess.SubprocessError):
-            pass
+            ns = ""
+        suffix = f":{port}"
+        for line in ns.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING" and parts[1].endswith(suffix) and parts[4].isdigit():
+                pid = int(parts[4])
+                break
+        if pid:
+            try:
+                cmd = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
+                    capture_output=True, text=True, timeout=5,
+                ).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
+    else:
+        try:
+            out = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True, timeout=5).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            out = []
+        pid = int(out[0]) if out and out[0].isdigit() else None
+        if pid:
+            try:
+                cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
     version = None
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=2) as r:
@@ -812,6 +835,10 @@ def stop_old_pcmcp(port: int, out=print, wait=8.0) -> bool:
     except PermissionError:
         out("Not allowed to stop it (it belongs to another user).")
         return False
+    except OSError as e:
+        if os.name == "nt" and getattr(e, "winerror", None) == 87:
+            return True
+        raise
     end = time.time() + wait
     while time.time() < end:
         time.sleep(0.25)

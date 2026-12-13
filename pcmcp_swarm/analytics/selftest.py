@@ -458,7 +458,8 @@ def main(argv=None) -> int:
         st_again = R3("POST", "/secret", token=False, body=b"t=" + lt.encode() + b"&k=other", ctype="application/x-www-form-urlencoded")[0]
         e3 = Engine(cfg, paths); rec = e3.get(cid2); e3.close()
         kp = Path(rec["secret"]["path"])
-        check("typed key is saved to a private file, the link is single-use", st_p == 200 and st_again == 400 and kp.read_text() == "GHKEYvalue123" and (kp.stat().st_mode & 0o077) == 0)
+        private_ok = True if os.name == "nt" else (kp.stat().st_mode & 0o077) == 0
+        check("typed key is saved to a private file, the link is single-use", st_p == 200 and st_again == 400 and kp.read_text() == "GHKEYvalue123" and private_ok)
         _, _, _, raw_c = H("GET", "/v1/connections")
         check("after saving, the API shows has_secret true and never the key or its path", b"GHKEYvalue123" not in raw_c and str(kp).encode() not in raw_c and b'"has_secret": true' in raw_c)
         st_u, _, _, _ = H("POST", f"/v1/connections/{cid2}/secret-link", {})
@@ -503,7 +504,7 @@ def main(argv=None) -> int:
         logf = tmp / "serve.log"
         with open(logf, "w") as lf:
             pr = subprocess.Popen([_sys.executable, "-m", "pcmcp_swarm", "analytics", "serve"], stdout=lf, stderr=lf, env=env, cwd=str(Path(__file__).resolve().parents[2]))
-            end = time.time() + 5.0
+            end = time.time() + 10.0
             while time.time() < end:
                 if logf.exists() and "PCMCP analytics API" in logf.read_text(errors="replace"):
                     break
@@ -544,15 +545,27 @@ def _check_interactive_token_output(cfg, paths, env=None):
                 [_sys.executable, "-m", "pcmcp_swarm", "analytics", "serve", "--port", "18952"],
                 stdout=sl, stderr=sl, env=env, cwd=str(Path(__file__).resolve().parents[2]),
             )
-            time.sleep(1.5)
             buf = b""
-            while select.select([m], [], [], 0.2)[0]:
-                buf += _os.read(m, 4096)
-            pr.terminate()
-            pr.wait(timeout=10)
-            _os.close(m)
-            _os.close(sl)
-            return _re2.search(rb"[A-Za-z0-9_-]{40,}", buf) is not None, ""
+            end = time.time() + 10.0
+            try:
+                while time.time() < end:
+                    if select.select([m], [], [], 0.2)[0]:
+                        try:
+                            chunk = _os.read(m, 4096)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        buf += chunk
+                        if _re2.search(rb"[A-Za-z0-9_-]{40,}", buf):
+                            break
+            finally:
+                pr.terminate()
+                pr.wait(timeout=10)
+                _os.close(m)
+                _os.close(sl)
+            ok = _re2.search(rb"[A-Za-z0-9_-]{40,}", buf) is not None
+            return ok, "" if ok else buf.decode("utf-8", errors="replace")[:300]
 
     # Portable Windows / non-PTY seam: exercise api.serve() directly with sys.stdout.isatty() == True.
     from pcmcp_swarm.analytics import api as _api

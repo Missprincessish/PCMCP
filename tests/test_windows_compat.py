@@ -174,7 +174,8 @@ class TestUtilToPosixRel(unittest.TestCase):
     def test_cross_drive_value_error_falls_back_to_posix_abspath(self):
         with mock.patch("pcmcp_swarm.util.os.path.relpath", side_effect=ValueError("path is on mount 'D:', start on mount 'C:'")):
             res = to_posix_rel("/tmp/other/file.txt", "/var/root")
-        self.assertEqual(res, "/tmp/other/file.txt")
+        self.assertEqual(res, Path(os.path.abspath("/tmp/other/file.txt")).as_posix())
+        self.assertTrue(res.endswith("/tmp/other/file.txt"))
         self.assertNotIn("\\", res)
 
 
