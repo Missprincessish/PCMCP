@@ -19,7 +19,7 @@ import fnmatch
 import json
 import sqlite3
 
-from ..util import append_jsonl, append_jsonl_many, canonical_json, now_iso, sha256_bytes
+from ..util import append_jsonl, append_jsonl_batch, canonical_json, now_iso, sha256_bytes
 
 COMPARISONS = ("changed", "added", "removed", "above", "below", "pct_change_gte")
 _EVENT_ID_CHUNK_SIZE = 500
@@ -192,7 +192,7 @@ class Core:
         self.db.commit()
         _, obs_receipt = self._format_receipt("observed", source, **stats)
         receipts.append(obs_receipt)
-        append_jsonl_many(self.receipts_path, receipts)
+        append_jsonl_batch(self.receipts_path, receipts)
         return stats
 
     def source_failed(self, source: str, error: str):
@@ -255,7 +255,7 @@ class Core:
         change_rows, receipts = self._prepare_changes(source, [("change", (entity, ctype, prev, cur, observed_at))], rules, stats)
         if change_rows:
             self.db.executemany("INSERT INTO changes VALUES(?,?,?,?,?,?,?,?,?)", change_rows)
-            append_jsonl_many(self.receipts_path, receipts)
+            append_jsonl_batch(self.receipts_path, receipts)
 
     # -- reading ------------------------------------------------------------
     def changes(self, source=None, limit=50) -> list:

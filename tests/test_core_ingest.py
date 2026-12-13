@@ -11,7 +11,7 @@ from unittest import mock
 
 from pcmcp_swarm.analytics.core import Core, _EVENT_ID_CHUNK_SIZE, observation
 from pcmcp_swarm.analytics.store import Store
-from pcmcp_swarm.util import append_jsonl, append_jsonl_many, read_jsonl
+from pcmcp_swarm.util import append_jsonl, append_jsonl_batch, read_jsonl
 
 
 class _CountingDB:
@@ -38,7 +38,7 @@ class _CountingDB:
         return getattr(self._conn, name)
 
 
-class AppendJsonlManyTests(unittest.TestCase):
+class AppendJsonlBatchTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -49,8 +49,8 @@ class AppendJsonlManyTests(unittest.TestCase):
     def test_empty_input_is_noop_without_fsync(self):
         target = self.tmp / "nested" / "receipts.jsonl"
         with mock.patch("os.fsync", wraps=os.fsync) as fsync_mock:
-            append_jsonl_many(target, [])
-            append_jsonl_many(target, (x for x in ()))
+            append_jsonl_batch(target, [])
+            append_jsonl_batch(target, (x for x in ()))
         self.assertEqual(fsync_mock.call_count, 0)
         self.assertFalse(target.exists())
         self.assertFalse(target.parent.exists())
@@ -68,7 +68,7 @@ class AppendJsonlManyTests(unittest.TestCase):
             append_jsonl(p_single, r)
 
         with mock.patch("os.fsync", wraps=os.fsync) as fsync_mock:
-            append_jsonl_many(p_many, records)
+            append_jsonl_batch(p_many, records)
 
         self.assertEqual(fsync_mock.call_count, 1)
         self.assertEqual(p_many.read_text(encoding="utf-8"), p_single.read_text(encoding="utf-8"))
