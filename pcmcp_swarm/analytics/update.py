@@ -49,12 +49,13 @@ def check(current: str, now=time.time) -> dict:
             "notes_url": NOTES_URL.format(v=latest) if newer else None}
 
 
-def apply(current: str, run=None) -> dict:
+def apply(current: str, run=None, refresh_run=None, platform: str | None = None, app_bundle=None) -> dict:
     """One-click update: install the newest PCMCP from PyPI into THIS Python (the one running the dashboard).
     Only the 'pcmcp' package at the exact version PyPI just reported is requested. Returns what happened, with
     pip's last lines on failure so the page can show the real reason."""
     import subprocess
     import sys
+    from pathlib import Path
     _cache.pop("v", None)
     info = check(current)
     if info.get("error"):
@@ -63,6 +64,7 @@ def apply(current: str, run=None) -> dict:
         return {"installed": False, "up_to_date": True, "current": current, "latest": info.get("latest")}
     latest = info["latest"]
     cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", f"pcmcp=={latest}"]
+    custom_run = run is not None
     run = run or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=600))
     try:
         r = run(cmd)
@@ -74,4 +76,19 @@ def apply(current: str, run=None) -> dict:
         hint = (" This Python is managed by another tool; update with that tool (for example: pipx upgrade pcmcp)."
                 if "externally-managed" in full else "")
         return {"installed": False, "error": "pip could not install the update." + hint, "detail": tail}
-    return {"installed": True, "from": current, "to": latest, "restarting": True, "detail": tail}
+    result = {"installed": True, "from": current, "to": latest, "restarting": True, "detail": tail, "app_refreshed": False}
+    target_platform = platform if platform is not None else sys.platform
+    bundle = Path(app_bundle) if app_bundle is not None else (Path.home() / "Applications" / "PCMCP.app")
+    if target_platform == "darwin" and bundle.exists() and (refresh_run is not None or not custom_run):
+        refresh_exec = refresh_run or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=120))
+        refresh_cmd = [sys.executable, "-m", "pcmcp_swarm", "app", "--refresh-only"]
+        try:
+            rr = refresh_exec(refresh_cmd)
+            if rr.returncode == 0:
+                result["app_refreshed"] = True
+            else:
+                msg = ((rr.stderr or "") + "\n" + (rr.stdout or "")).strip()
+                result["app_refresh_warning"] = (msg.splitlines()[-1] if msg else "PCMCP.app refresh exited with an error.")[-300:]
+        except (OSError, subprocess.SubprocessError) as e:
+            result["app_refresh_warning"] = f"could not refresh PCMCP.app: {e}"
+    return result

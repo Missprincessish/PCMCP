@@ -45,16 +45,36 @@ def app_path(dest: str | None = None) -> Path:
     return Path(dest).expanduser() / APP_NAME if dest else Path.home() / "Applications" / APP_NAME
 
 
-def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out=print, config: str | None = None) -> Path:
+def _read_existing_launch(app: Path) -> dict:
+    try:
+        data = json.loads((app / "Contents" / "Resources" / "launch.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def install(
+    dest: str | None = None,
+    open_it: bool = True,
+    port: int | None = 8765,
+    out=print,
+    config: str | None = None,
+    refresh_only: bool = False,
+) -> Path:
     if sys.platform != "darwin":
+        display_port = 8765 if port is None else port
         raise SystemExit("The PCMCP app is for macOS. On other systems run: "
-                         f"{sys.executable} -m pcmcp_swarm analytics serve --allow-manage  and open http://127.0.0.1:{port}/")
+                         f"{sys.executable} -m pcmcp_swarm analytics serve --allow-manage  and open http://127.0.0.1:{display_port}/")
+    app = app_path(dest)
+    existing = _read_existing_launch(app) if (refresh_only and app.exists()) else {}
+    if port is None:
+        existing_port = existing.get("port")
+        port = existing_port if isinstance(existing_port, int) and 1 <= existing_port <= 65535 else 8765
     if not 1 <= port <= 65535:
         raise SystemExit("--port must be between 1 and 65535")
     binary = HERE / "bin" / "PCMCP"
     if not binary.is_file():
         raise SystemExit("This PCMCP package has no app shell (bin/PCMCP missing). Reinstall PCMCP 1.5.0 or newer.")
-    app = app_path(dest)
     tmp = app.with_name(".PCMCP-building.app")
     shutil.rmtree(tmp, ignore_errors=True)
     (tmp / "Contents" / "MacOS").mkdir(parents=True)
@@ -64,7 +84,7 @@ def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out
     for name in ("AppIcon.icns", "menubar.png"):
         if (HERE / "bin" / name).is_file():
             shutil.copy2(HERE / "bin" / name, tmp / "Contents" / "Resources" / name)
-    cfg = config or os.environ.get("PCMCP_CONFIG")
+    cfg = config or os.environ.get("PCMCP_CONFIG") or (existing.get("config") if refresh_only else None)
     launch = {"python": sys.executable, "config": str(Path(cfg).expanduser().resolve()) if cfg else None, "port": port, "version": _version()}
     (tmp / "Contents" / "Resources" / "launch.json").write_text(json.dumps(launch, indent=2))
     info = {"CFBundleName": "PCMCP", "CFBundleDisplayName": "PCMCP", "CFBundleIdentifier": BUNDLE_ID, "CFBundleExecutable": "PCMCP",
@@ -79,18 +99,30 @@ def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out
     if sig.returncode != 0:
         shutil.rmtree(tmp, ignore_errors=True)
         raise SystemExit("Could not sign the app for this Mac: " + (sig.stderr or sig.stdout).strip()[-300:])
+    app.parent.mkdir(parents=True, exist_ok=True)
+    old = app.with_name(".PCMCP-old.app")
     if app.exists():
-        _quit_app()
-        old = app.with_name(".PCMCP-old.app")
+        if not refresh_only:
+            _quit_app()
         shutil.rmtree(old, ignore_errors=True)
         app.rename(old)
+        try:
+            tmp.rename(app)
+        except Exception:
+            if old.exists() and not app.exists():
+                old.rename(app)
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
         shutil.rmtree(old, ignore_errors=True)       # our own previous build, replaced by the new one
-    app.parent.mkdir(parents=True, exist_ok=True)
-    tmp.rename(app)
+    else:
+        tmp.rename(app)
     subprocess.run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", str(app)], capture_output=True)
-    out(f"PCMCP app installed: {app}")
-    out("Open it any time from Launchpad, Spotlight (type PCMCP) or ~/Applications. Drag it to your Dock to keep it there.")
-    if open_it:
+    if refresh_only:
+        out(f"PCMCP app refreshed: {app}")
+    else:
+        out(f"PCMCP app installed: {app}")
+        out("Open it any time from Launchpad, Spotlight (type PCMCP) or ~/Applications. Drag it to your Dock to keep it there.")
+    if open_it and not refresh_only:
         subprocess.run(["open", str(app)])
         out("Opening it now.")
     return app
@@ -112,6 +144,13 @@ def add_parser(sub):
     s = sub.add_parser("app", help="install the PCMCP app (macOS): a Dock window + menu-bar icon, no Terminal needed after this")
     s.add_argument("--dest", help="folder to put PCMCP.app in (default ~/Applications)")
     s.add_argument("--no-open", action="store_true", help="install but don't open it")
-    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--refresh-only", action="store_true", help="rebuild and re-sign PCMCP.app on disk without quitting or opening it")
+    s.add_argument("--port", type=int, default=None)
     s.add_argument("--remove", action="store_true", help="quit the app and move it to the Trash")
-    s.set_defaults(fn=lambda a: remove(a.dest) if a.remove else install(a.dest, not a.no_open, a.port, config=getattr(a, "config", None)))
+    s.set_defaults(fn=lambda a: remove(a.dest) if a.remove else install(
+        a.dest,
+        open_it=not a.no_open and not a.refresh_only,
+        port=a.port,
+        config=getattr(a, "config", None),
+        refresh_only=a.refresh_only,
+    ))

@@ -35,7 +35,7 @@ export class PcmcpClient {
   removeRule(id: string): Promise<unknown>;
   enterKey(id: string): Promise<string>;
   saveReport(report: unknown): Promise<{ saved: string }>;
-  applyUpdate(): Promise<{ installed: boolean; up_to_date?: boolean; to?: string; error?: string; detail?: string }>;
+  applyUpdate(): Promise<{ installed: boolean; up_to_date?: boolean; to?: string; error?: string; detail?: string; app_refreshed?: boolean; app_refresh_warning?: string }>;
   health(): Promise<{ ok: boolean; pcmcp?: string; manage?: boolean } | null>;
   update(): Promise<{ current: string; latest: string | null; newer: boolean; checked_at?: string; notes_url?: string | null; error?: string }>;
 }
