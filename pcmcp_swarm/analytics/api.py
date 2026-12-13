@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import connectors, telemetry
+from . import connectors
 from .connectors import ConnectorError
 from .connectors.mcp_client import PRESETS
 from .engine import Engine
@@ -616,14 +616,8 @@ def route(srv, method, path, q, body, auth=None):
             if parts == ["reporting"]:
                 return 200, _reporting_view(srv)
             if parts == ["privacy"]:
-                # G1: the legacy per-metric consent preview no longer ships in the API. It described a different,
-                # older system than the usage reporting the build can actually send, so its payload_preview could
-                # disagree with the real next payload. The single source of truth is the reporting block below;
-                # the legacy local-only preview remains available offline as `analytics telemetry preview`.
                 return 200, {"local_data": {"connections": len(eng.list()), "stored_samples": eng.store.count(), "location": "this computer"},
                              "external_service_data": [{"connection": c["id"], "type": c["type"]} for c in eng.list()],
-                             "telemetry": {"deprecated": True, "superseded_by": "reporting",
-                                           "note": "Legacy per-metric consent preview removed from the API: it was not what usage reporting sends. Live reporting state and the exact next payload are under 'reporting' (reporting.active, reporting.next_reports)."},
                              "reporting": _reporting_view(srv),
                              "shared_with_developers": _shared_note(srv)}
         elif method == "POST":
