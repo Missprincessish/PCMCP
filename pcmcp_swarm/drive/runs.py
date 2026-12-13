@@ -75,12 +75,14 @@ def _parent_chain(limit: int = 6) -> list:
     return out
 
 
-def _tty_name() -> str | None:
-    if not sys.stdin.isatty() or not hasattr(os, "ttyname"):
+def _stdin_tty() -> str | None:
+    if not hasattr(os, "ttyname"):
         return None
     try:
+        if sys.stdin is None or not sys.stdin.isatty():
+            return None
         return os.ttyname(0)
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -96,7 +98,7 @@ def record_command(run_dir: Path | None, global_log: Path, mode: str, argv: list
         "os_user": getpass.getuser(),
         "host": socket.gethostname(),
         "cwd": os.getcwd(),
-        "tty": _tty_name(),
+        "tty": _stdin_tty(),
         "parent_process_chain": _parent_chain(),
         "run": run_dir.name if run_dir else None,
         **(extra or {}),
