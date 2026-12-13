@@ -44,7 +44,7 @@ class HandleValidationTests(unittest.TestCase):
     def test_initialize_params_omitted_vs_invalid(self):
         ok = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
         self.assertIn("result", ok)
-        self.assertEqual(ok["result"]["protocolVersion"], mcp_server.SUPPORTED_VERSIONS[0])
+        self.assertEqual(ok["result"]["protocolVersion"], mcp_server.SUPPORTED_VERSIONS[-1])
 
         for bad_params in (None, [], "2025-06-18", 123):
             resp = mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": bad_params})

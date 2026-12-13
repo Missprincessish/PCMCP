@@ -86,6 +86,110 @@ def main() -> int:
     with mock.patch.object(mcp_http.mcp_server, "handle", side_effect=RuntimeError("secret detail /etc/x")):
         st, r = call({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
     check("internal error -> JSON-RPC -32603, no detail leaked", st == 500 and r["error"]["code"] == -32603 and "secret" not in json.dumps(r))
+
+    # Protocol 2025-11-25 and newest-version fallback
+    init_2511 = {"jsonrpc": "2.0", "id": 10, "method": "initialize",
+                 "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+    st, r = call(init_2511)
+    check("initialize with 2025-11-25 negotiates 2025-11-25", st == 200 and r["result"]["protocolVersion"] == "2025-11-25")
+    init_future = {"jsonrpc": "2.0", "id": 11, "method": "initialize",
+                   "params": {"protocolVersion": "2099-01-01", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+    st, r = call(init_future)
+    check("initialize with unknown future version falls back to newest (2025-11-25)", st == 200 and r["result"]["protocolVersion"] == "2025-11-25")
+    st, r = call({"jsonrpc": "2.0", "id": 12, "method": "tools/list"}, {"MCP-Protocol-Version": " 2025-11-25 "})
+    check("MCP-Protocol-Version 2025-11-25 (with whitespace) accepted", st == 200 and "tools" in r["result"])
+
+    # Raw HTTP/1.1 helper for chunked and framing edge cases
+    import socket
+
+    def raw_http(req_bytes: bytes):
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.sendall(req_bytes)
+            chunks = []
+            while True:
+                data = s.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        resp = b"".join(chunks)
+        head, _, body = resp.partition(b"\r\n\r\n")
+        lines = head.decode("iso-8859-1").split("\r\n")
+        status = int(lines[0].split(" ", 2)[1])
+        hdrs = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                hdrs[k.strip().lower()] = v.strip()
+        return status, hdrs, body
+
+    def encode_chunked(payload: bytes, split: int = 12, ext: bytes = b"", trailers: bytes = b"") -> bytes:
+        out = bytearray()
+        for i in range(0, len(payload), split):
+            part = payload[i:i + split]
+            out.extend(f"{len(part):x}".encode() + ext + b"\r\n" + part + b"\r\n")
+        out.extend(b"0" + ext + b"\r\n" + trailers + b"\r\n")
+        return bytes(out)
+
+    req_hdrs = (
+        f"POST /mcp HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{port}\r\n"
+        f"Authorization: Bearer {TOKEN}\r\n"
+        f"Content-Type: application/json\r\n"
+        f"MCP-Protocol-Version: 2025-11-25\r\n"
+        f"Connection: close\r\n"
+    ).encode()
+
+    chunked_payload = json.dumps({"jsonrpc": "2.0", "id": 13, "method": "tools/list"}).encode()
+    st, _, body = raw_http(
+        req_hdrs
+        + b"Transfer-Encoding: CHUNKED\r\n\r\n"
+        + encode_chunked(chunked_payload, split=9, ext=b";ext=1", trailers=b"X-Trailer: ok\r\n")
+    )
+    check("multi-chunk POST with extensions and trailers -> 200",
+          st == 200 and "tools" in json.loads(body.decode())["result"])
+
+    notif_payload = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode()
+    st, _, body = raw_http(
+        req_hdrs
+        + b"Transfer-Encoding: chunked\r\n\r\n"
+        + encode_chunked(notif_payload, split=7)
+    )
+    check("chunked notification -> 202 with empty body", st == 202 and body == b"")
+
+    oversize_hex = f"{mcp_http.MAX_BODY + 1:x}".encode()
+    st, hdrs, _ = raw_http(
+        req_hdrs
+        + b"Transfer-Encoding: chunked\r\n\r\n"
+        + oversize_hex + b"\r\n"
+    )
+    check("oversize chunked body -> 413 with Connection: close",
+          st == 413 and hdrs.get("connection", "").lower() == "close")
+
+    st, hdrs, _ = raw_http(
+        req_hdrs
+        + b"Transfer-Encoding: chunked\r\n\r\n"
+        + b"zz\r\nhello\r\n0\r\n\r\n"
+    )
+    check("malformed chunk framing -> 400 with Connection: close",
+          st == 400 and hdrs.get("connection", "").lower() == "close")
+
+    st, hdrs, _ = raw_http(
+        req_hdrs
+        + b"Transfer-Encoding: chunked\r\n"
+        + f"Content-Length: {len(chunked_payload)}\r\n\r\n".encode()
+        + encode_chunked(chunked_payload)
+    )
+    check("conflicting Transfer-Encoding + Content-Length -> 400 with Connection: close",
+          st == 400 and hdrs.get("connection", "").lower() == "close")
+
+    st, hdrs, _ = raw_http(
+        req_hdrs
+        + b"Transfer-Encoding: gzip\r\n\r\n"
+        + b"0\r\n\r\n"
+    )
+    check("unsupported Transfer-Encoding -> 501 with Connection: close",
+          st == 501 and hdrs.get("connection", "").lower() == "close")
+
     srv.shutdown()
     print(f"\n{sum(results)}/{len(results)} checks passed")
     print("OVERALL: " + ("PASS" if all(results) else "FAIL"))
