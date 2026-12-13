@@ -382,11 +382,18 @@ def _server_version() -> str:
 
 
 def _handle(req: dict) -> dict | None:
-    method, rid = req.get("method"), req.get("id")
+    if not isinstance(req, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected JSON object"}}
     if "id" not in req:                       # notification: no response, ever
         return None
+    method, rid = req.get("method"), req.get("id")
+    if not isinstance(method, str):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "invalid request: method must be a string"}}
     if method == "initialize":
-        want = req.get("params", {}).get("protocolVersion", "")
+        params = req.get("params", {})
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        want = params.get("protocolVersion", "")
         version = want if want in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": version,
@@ -416,7 +423,10 @@ def _handle(req: dict) -> dict | None:
                               "description": "The most recently saved plan, rendered.", "mimeType": "text/plain"})
         return {"jsonrpc": "2.0", "id": rid, "result": {"resources": resources}}
     if method == "resources/read":
-        uri = req.get("params", {}).get("uri", "")
+        params = req.get("params", {})
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        uri = params.get("uri", "")
         _, paths = _ctx()
         try:
             if uri == "pcmcp://registry":
@@ -433,7 +443,15 @@ def _handle(req: dict) -> dict | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {"contents": [{"uri": uri, "mimeType": "text/plain", "text": text}]}}
     if method == "tools/call":
         params = req.get("params", {})
-        name, args = params.get("name"), params.get("arguments") or {}
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        name = params.get("name")
+        if not isinstance(name, str):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: tool name must be a string"}}
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}}
+        args = raw_args if raw_args is not None else {}
         fn, required = HANDLERS.get(name, (None, ()))
         if fn is None:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool: {name}"}}
@@ -469,12 +487,21 @@ def serve() -> int:
         line = line.strip()
         if not line:
             continue
+        req = None
         try:
             req = json.loads(line)
         except json.JSONDecodeError as e:
             resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
         else:
-            resp = handle(req)
+            try:
+                resp = handle(req)
+            except Exception as e:
+                sys.stderr.write(f"pcmcp-mcp: internal error: {type(e).__name__}\n")
+                if isinstance(req, dict) and "id" not in req:
+                    resp = None
+                else:
+                    rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), (str, int)) and not isinstance(req.get("id"), bool) else None
+                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "internal error"}}
         if resp is not None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
