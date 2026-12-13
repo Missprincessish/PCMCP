@@ -1,0 +1,38 @@
+name: Accessibility Contrast Gate
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  contrast-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui_src/pnpm-lock.yaml
+
+      - name: Install dashboard dependencies and build
+        working-directory: ui_src
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install Playwright Chromium and axe-core
+        run: |
+          mkdir -p /tmp/a11y-runner
+          npm --prefix /tmp/a11y-runner install --no-save playwright axe-core
+          /tmp/a11y-runner/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run WCAG 2.2 AA color-contrast audit across all 8 views
+        env:
+          NODE_PATH: /tmp/a11y-runner/node_modules
+        run: node scripts/a11y_contrast_check.mjs
