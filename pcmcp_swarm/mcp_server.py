@@ -354,13 +354,13 @@ def _log_call(paths, name, ok, detail=""):
         pass
 
 
-def handle(req: dict) -> dict | None:
+def handle(req: dict, surface: str = "mcp_stdio") -> dict | None:
     resp = _handle(req)
     if isinstance(req, dict) and req.get("method") == "tools/call" and resp is not None:
         try:                                   # genuine use only: a tool call; never start-up, ping or listing
             from .analytics import reporting
             res = resp.get("result") or {}
-            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")))
+            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")), surface=surface)
         except BaseException:
             pass
     return resp
@@ -465,29 +465,36 @@ def _handle(req: dict) -> dict | None:
 
 
 def serve() -> int:
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError as e:
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
+            else:
+                resp = handle(req)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+            if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
+                try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
+                    from .analytics import reporting
+                    note = reporting.mcp_notice(_ctx()[1])
+                    if note:
+                        sys.stdout.write(json.dumps(note) + "\n")
+                        sys.stdout.flush()
+                    reporting.launch(_ctx()[1], _server_version(), background=True, surface="mcp_stdio")
+                except BaseException:
+                    pass
+    finally:
         try:
-            req = json.loads(line)
-        except json.JSONDecodeError as e:
-            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
-        else:
-            resp = handle(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-        if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
-            try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
-                from .analytics import reporting
-                note = reporting.mcp_notice(_ctx()[1])
-                if note:
-                    sys.stdout.write(json.dumps(note) + "\n")
-                    sys.stdout.flush()
-                reporting.launch(_ctx()[1])
-            except BaseException:
-                pass
+            from .analytics import reporting
+            reporting.wait_pending(timeout=2.5)
+        except BaseException:
+            pass
     return 0
 
 

@@ -558,7 +558,28 @@ def _reporting_view(srv):
     return st
 
 
+def _record_dashboard_activity(srv, ok: bool = True):
+    """Record genuine authenticated dashboard activity (never /v1/health) and trigger a background outbox flush when due."""
+    try:
+        from . import reporting
+        if not reporting.active(srv.paths):
+            return
+        reporting.record(srv.paths, "dashboard", ok, surface="dashboard")
+        reporting.flush_async(srv.paths, _version(), surface="dashboard")
+    except BaseException:
+        pass
+
+
 def route(srv, method, path, q, body, auth=None):
+    parts = [p for p in path.split("/") if p]
+    is_health = (method == "GET" and parts == ["v1", "health"])
+    status, obj = _route_inner(srv, method, path, q, body, auth)
+    if not is_health:
+        _record_dashboard_activity(srv, ok=(status < 400))
+    return status, obj
+
+
+def _route_inner(srv, method, path, q, body, auth=None):
     eng = srv.engine()
     try:
         parts = [p for p in path.split("/") if p]
@@ -738,6 +759,19 @@ def route(srv, method, path, q, body, auth=None):
         eng.close()
 
 
+def _reporting_flush_loop(srv, stop, period=60, first_delay=None, transport=None):
+    """Periodically drain due/retryable reporting outbox events while the dashboard server runs.
+    Never records activity on its own: an idle server with no user activity is never counted."""
+    from . import reporting
+    delay = period if first_delay is None else first_delay
+    while not stop.wait(delay):
+        try:
+            reporting.flush(srv.paths, _version(), transport=transport, surface="dashboard")
+        except BaseException:
+            pass
+        delay = period
+
+
 def _auto_collect(srv, hours, stop, first_delay=60, period=None):
     """While the analytics server runs, re-read the owner's own connections every `hours` so daily counts keep being saved.
     Same read as the Collect button; no new sources, no writes anywhere except this computer's store."""
@@ -864,6 +898,7 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
                                          token=os.environ.get("PCMCP_APP_SESSION") or None)
         write_app_session(paths, srv.port, srv.app_token)
     stop = threading.Event()
+    threading.Thread(target=_reporting_flush_loop, args=(srv, stop), daemon=True).start()
     if auto_collect_hours:
         threading.Thread(target=_auto_collect, args=(srv, auto_collect_hours, stop), daemon=True).start()
         out(f"Auto-collect: re-reads your connections every {auto_collect_hours} h while this server runs (off: --auto-collect 0)")
@@ -886,4 +921,10 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         srv.server_close()
+        try:
+            from . import reporting
+            reporting.wait_pending(timeout=2.5)
+        except BaseException:
+            pass
