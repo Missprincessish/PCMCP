@@ -7,7 +7,7 @@ import { SourcesPage } from './pcmcp/sources'
 import { usePref, P, blip, quip, greeting, askNotifyPermission } from './pcmcp/prefs'
 import { buildReport } from './pcmcp/report'
 import { RealQuestBoard, RealQuestJournal, RealBossBattles, RealGameFeed, RealGameConnections, RealCompanions, RealAchievements, RealTrophyVault, RealTerritoryDetail, RealCharacter, RealGameSetup } from './pcmcp/game-real'
-import { DisclosureButton, ToggleSwitch } from './pcmcp/controls'
+import { DisclosureButton, ResponsiveDrawer, ToggleSwitch } from './pcmcp/controls'
 
 type Mode = 'professional' | 'sidequest'
 type TerritoryId = 'system' | 'files' | 'developer' | 'ai' | 'youtube' | 'ads' | 'github' | 'business'
@@ -306,18 +306,6 @@ function Professional(p: ProfessionalProps) {
     }
   }, [])
 
-  useEffect(() => {
-    if (!sidebarDrawerOpen && !intelDrawerOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSidebarDrawerOpen(false)
-        setIntelDrawerOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [sidebarDrawerOpen, intelDrawerOpen])
-
   useEffect(() => { const h = (e: any) => { p.setView(e.detail); p.setSelectedTerritory(null); setActiveNav('Overview'); setSidebarDrawerOpen(false) }; window.addEventListener('pcmcp-go', h); return () => window.removeEventListener('pcmcp-go', h) })  // eslint-disable-line
   useEffect(() => { const h = (e: any) => { const t = territories.find(x => x.id === e.detail); if (t) selectNav(t.proName) }; window.addEventListener('pcmcp-territory', h); return () => window.removeEventListener('pcmcp-territory', h) })  // eslint-disable-line
   const [expandedWidget, setExpandedWidget] = useState<string | null>(null)
@@ -330,6 +318,8 @@ function Professional(p: ProfessionalProps) {
   const notifBtnRef = useRef<HTMLButtonElement>(null)
   const profileWrapRef = useRef<HTMLDivElement>(null)
   const profileBtnRef = useRef<HTMLButtonElement>(null)
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null)
+  const intelToggleRef = useRef<HTMLButtonElement>(null)
 
   useDismissableOverlay(
     p.searchOpen,
@@ -408,7 +398,7 @@ function Professional(p: ProfessionalProps) {
 
   return (
     <div className={`pro-shell ${!p.sidebarOpen && !isMobileNav ? 'sidebar-collapsed' : ''} ${!p.intelOpen && !isCompactIntel ? 'intel-collapsed' : ''} ${hasOpenDrawer ? 'has-drawer-open' : ''}`}>
-      <header className="pro-topbar">
+      <header className="pro-topbar" inert={hasOpenDrawer} aria-hidden={hasOpenDrawer ? true : undefined}>
         <button className="brand" onClick={() => { p.setView('overview'); p.setSelectedTerritory(null); setActiveNav('Overview'); closeDrawers() }}><Logo /><BrandCopy /></button>
           <div className="mode-brand-group"><ModeSwitch mode="professional" setMode={p.setMode} /><span className="demo-data-badge">{live.status === 'paired' ? `REAL DATA ONLY · ${live.liveCount} LIVE` : 'REAL DATA ONLY · NOT CONNECTED'}</span></div>
         <div className="top-actions">
@@ -417,8 +407,8 @@ function Professional(p: ProfessionalProps) {
             <option>7 days</option><option>30 days</option><option>90 days</option><option>12 months</option>
           </select>
           <div className="sync-status"><i /> {live.liveCount} live</div>
-          <button type="button" className={`icon-button panel-toggle ${sidebarExpanded ? 'panel-active' : ''}`} onClick={toggleSidebar} aria-label="Toggle Left Sidebar" aria-expanded={sidebarExpanded} aria-controls="pro-sidebar-nav" title="Toggle Left Sidebar"><Icon name="panelLeft" size={16} /></button>
-          <button type="button" className={`icon-button panel-toggle ${intelExpanded ? 'panel-active' : ''}`} onClick={toggleIntel} aria-label="Toggle Signal Center" aria-expanded={intelExpanded} aria-controls="signal-center-panel" title="Toggle Signal Center"><Icon name="panelRight" size={16} /></button>
+          <button ref={sidebarToggleRef} type="button" className={`icon-button panel-toggle ${sidebarExpanded ? 'panel-active' : ''}`} onClick={toggleSidebar} aria-label="Toggle Left Sidebar" aria-expanded={sidebarExpanded} aria-controls="pro-sidebar-nav" title="Toggle Left Sidebar"><Icon name="panelLeft" size={16} /></button>
+          <button ref={intelToggleRef} type="button" className={`icon-button panel-toggle ${intelExpanded ? 'panel-active' : ''}`} onClick={toggleIntel} aria-label="Toggle Signal Center" aria-expanded={intelExpanded} aria-controls="signal-center-panel" title="Toggle Signal Center"><Icon name="panelRight" size={16} /></button>
           <div ref={notifWrapRef} className="top-menu-wrap"><DisclosureButton ref={notifBtnRef} className={`icon-button ${unread?'has-dot':''}`} label="Notifications" expanded={p.notificationOpen} controlsId="notification-menu" hasPopup="true" onClick={()=>{p.setNotificationOpen(!p.notificationOpen);p.setProfileOpen(false)}}><Icon name="bell" /></DisclosureButton>{p.notificationOpen&&<NotificationMenu unread={unread} markRead={()=>{ if (newest) setSeenAt(newest) }} openModal={p.openModal}/>}</div>
           <div ref={profileWrapRef} className="top-menu-wrap"><DisclosureButton ref={profileBtnRef} className="avatar small" label="Account and connection menu" expanded={p.profileOpen} controlsId="profile-menu" hasPopup="true" onClick={()=>{p.setProfileOpen(!p.profileOpen);p.setNotificationOpen(false)}}>YOU</DisclosureButton>{p.profileOpen&&<ProfileMenu openModal={p.openModal} close={()=>p.setProfileOpen(false)} connectionCount={p.connectedIds.length}/>}</div>
         </div>
@@ -426,7 +416,15 @@ function Professional(p: ProfessionalProps) {
 
       {hasOpenDrawer && <div className="drawer-backdrop" onClick={closeDrawers} aria-hidden="true" />}
 
-      <aside className={`pro-sidebar ${isMobileNav && sidebarDrawerOpen ? 'drawer-open' : ''}`}>
+      <ResponsiveDrawer
+        className="pro-sidebar"
+        label="Navigation sidebar"
+        open={sidebarDrawerOpen}
+        isDrawerMode={isMobileNav}
+        onClose={() => setSidebarDrawerOpen(false)}
+        triggerRef={sidebarToggleRef}
+        backgroundInert={hasOpenDrawer && !(isMobileNav && sidebarDrawerOpen)}
+      >
         <DisclosureButton className="collapse-button" label={isMobileNav ? (sidebarDrawerOpen ? 'Close sidebar' : 'Open sidebar') : (p.sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar')} expanded={sidebarExpanded} controlsId="pro-sidebar-nav" onClick={toggleSidebar}>{isMobileNav ? '×' : '‹'}</DisclosureButton>
         <nav id="pro-sidebar-nav">
           <span className="nav-label">COMMAND CENTER</span>
@@ -441,9 +439,9 @@ function Professional(p: ProfessionalProps) {
           <button onClick={() => { p.setView('settings'); setSidebarDrawerOpen(false) }} className={p.view === 'settings' ? 'active' : ''}><Icon name="gear" /><span>Settings</span></button>
         </nav>
         <div className="sidebar-usage"><span>LIVE SOURCES</span><strong>{live.liveCount} <em>/ {ALL_TERRITORIES().length}</em></strong><div><i style={{ width: `${(live.liveCount/ALL_TERRITORIES().length)*100}%` }} /></div><small>pages with a source reading right now</small></div>
-      </aside>
+      </ResponsiveDrawer>
 
-      <main className="pro-main">
+      <main className="pro-main" inert={hasOpenDrawer} aria-hidden={hasOpenDrawer ? true : undefined}>
         <UpdateNotice />
         <WeeklyReport notify={p.notify} />
         {p.view === 'overview' && (
@@ -457,7 +455,15 @@ function Professional(p: ProfessionalProps) {
         {p.view === 'settings' && <Settings notify={p.notify} />}
       </main>
 
-      <aside className={`intel-panel ${isCompactIntel && intelDrawerOpen ? 'drawer-open' : ''}`}>
+      <ResponsiveDrawer
+        className="intel-panel"
+        label="Signal Center"
+        open={intelDrawerOpen}
+        isDrawerMode={isCompactIntel}
+        onClose={() => setIntelDrawerOpen(false)}
+        triggerRef={intelToggleRef}
+        backgroundInert={hasOpenDrawer && !(isCompactIntel && intelDrawerOpen)}
+      >
         <DisclosureButton className="intel-toggle" label={isCompactIntel ? (intelDrawerOpen ? 'Close Signal Center' : 'Open Signal Center') : (p.intelOpen ? 'Collapse Signal Center' : 'Expand Signal Center')} expanded={intelExpanded} controlsId="signal-center-panel" onClick={toggleIntel}>{isCompactIntel ? '×' : (p.intelOpen ? '›' : '‹')}</DisclosureButton>
         <div id="signal-center-panel" className="intel-content">
           <div className="panel-heading"><div><small>FROM YOUR PCMCP</small><h3>Signal Center</h3></div><span className="live-pulse">{live.status === 'paired' ? 'LIVE' : 'OFFLINE'}</span></div>
@@ -469,7 +475,7 @@ function Professional(p: ProfessionalProps) {
           <section className="upcoming-goal"><span>UPCOMING GOAL</span><p className="real-note">No goals set. Goal setting is not available yet.</p></section>
           <p className="safe-note"><Icon name="shield" size={14} /> Recommendations never execute without your permission.</p>
         </div>
-      </aside>
+      </ResponsiveDrawer>
     </div>
   )
 }
