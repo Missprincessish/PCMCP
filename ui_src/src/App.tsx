@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useDismissableOverlay } from './pcmcp/a11y'
+import { useComboboxListbox, useDismissableOverlay } from './pcmcp/a11y'
 import { LIVE_MAP, MULTI_MAP, ALL_TERRITORIES, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
 import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
 import { ReportBuilder, AllNumbers } from './pcmcp/report'
@@ -379,6 +379,41 @@ function Professional(p: ProfessionalProps) {
     }
   }
 
+  const searchOptions: SearchOption[] = [
+    ...territories.map(t => ({
+      name: t.proName,
+      detail: t.name,
+      action: () => { selectNav(t.proName); setSearchQuery(''); p.setSearchOpen(false) },
+    })),
+    {
+      name: 'Connection manager',
+      detail: 'Sources and custom MCP servers',
+      action: () => { p.setView('connections'); setSearchQuery(''); p.setSearchOpen(false) },
+    },
+    {
+      name: 'Privacy & permissions',
+      detail: 'Data boundaries and telemetry',
+      action: () => { p.setView('privacy'); setSearchQuery(''); p.setSearchOpen(false) },
+    },
+    {
+      name: 'Settings',
+      detail: 'Experience and notifications',
+      action: () => { p.setView('settings'); setSearchQuery(''); p.setSearchOpen(false) },
+    },
+  ]
+  const searchMatches = searchOptions
+    .filter(x => !searchQuery || `${x.name} ${x.detail}`.toLowerCase().includes(searchQuery.toLowerCase()))
+    .slice(0, 6)
+  const searchListboxId = 'global-search-results'
+  const searchCombobox = useComboboxListbox({
+    open: p.searchOpen,
+    itemCount: searchMatches.length,
+    listboxId: searchListboxId,
+    resetKey: searchQuery,
+    onOpen: () => p.setSearchOpen(true),
+    onSelect: (index) => { searchMatches[index]?.action() },
+  })
+
   const toggleSidebar = () => {
     if (isMobileNav) {
       setSidebarDrawerOpen(v => !v)
@@ -412,7 +447,7 @@ function Professional(p: ProfessionalProps) {
         <button className="brand" onClick={() => { p.setView('overview'); p.setSelectedTerritory(null); setActiveNav('Overview'); closeDrawers() }}><Logo /><BrandCopy /></button>
           <div className="mode-brand-group"><ModeSwitch mode="professional" setMode={p.setMode} /><span className="demo-data-badge">{live.status === 'paired' ? `REAL DATA ONLY · ${live.liveCount} LIVE` : 'REAL DATA ONLY · NOT CONNECTED'}</span></div>
         <div className="top-actions">
-          <div ref={searchWrapRef} className={`global-search ${p.searchOpen ? 'open' : ''}`}><Icon name="search" size={16} /><input ref={searchInputRef} role="combobox" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onFocus={() => { if (!suppressSearchFocusRef.current) p.setSearchOpen(true) }} onClick={()=>p.setSearchOpen(true)} placeholder="Search analytics, services, actions..." aria-label="Search analytics, services, and actions" aria-expanded={p.searchOpen} aria-haspopup="listbox" aria-controls="global-search-results" /><kbd>⌘ K</kbd>{p.searchOpen&&<SearchResults query={searchQuery} select={(name)=>{selectNav(name);setSearchQuery('');p.setSearchOpen(false)}} openSystem={(view)=>{p.setView(view);setSearchQuery('');p.setSearchOpen(false)}}/>}</div>
+          <div ref={searchWrapRef} className={`global-search ${p.searchOpen ? 'open' : ''}`}><Icon name="search" size={16} /><input ref={searchInputRef} role="combobox" value={searchQuery} onChange={e=>{setSearchQuery(e.target.value);if(!p.searchOpen)p.setSearchOpen(true)}} onKeyDown={searchCombobox.onKeyDown} onFocus={() => { if (!suppressSearchFocusRef.current) p.setSearchOpen(true) }} onClick={()=>p.setSearchOpen(true)} placeholder="Search analytics, services, actions..." aria-label="Search analytics, services, and actions" aria-autocomplete="list" aria-expanded={p.searchOpen} aria-haspopup="listbox" aria-controls={p.searchOpen ? searchListboxId : undefined} aria-activedescendant={searchCombobox.activeOptionId} /><kbd>⌘ K</kbd>{p.searchOpen&&<SearchResults query={searchQuery} matches={searchMatches} listboxId={searchListboxId} activeIndex={searchCombobox.activeIndex} getOptionId={searchCombobox.getOptionId} onActiveIndexChange={searchCombobox.setActiveIndex}/>}</div>
           <select className="date-select" value={p.range} onChange={e => p.setRange(e.target.value)} aria-label="Date range">
             <option>7 days</option><option>30 days</option><option>90 days</option><option>12 months</option>
           </select>
@@ -757,10 +792,46 @@ function EvidenceDetail({source,metric,value,recommendation}:{source:string;metr
   return <div className="evidence-detail"><div><span>SOURCE</span><b>{source}</b></div><div><span>OBSERVATION</span><b>{metric}</b><strong>{value}</strong></div><div><span>RECOMMENDED NEXT STEP</span><p>{recommendation}</p></div><small><Icon name="shield" size={13}/> Read-only evidence. No external action has been executed.</small></div>
 }
 
-function SearchResults({query,select,openSystem}:{query:string;select:(s:string)=>void;openSystem:(v:ProView)=>void}) {
-  const options=[...territories.map(t=>({name:t.proName,detail:t.name,action:()=>select(t.proName)})),{name:'Connection manager',detail:'Sources and custom MCP servers',action:()=>openSystem('connections')},{name:'Privacy & permissions',detail:'Data boundaries and telemetry',action:()=>openSystem('privacy')},{name:'Settings',detail:'Experience and notifications',action:()=>openSystem('settings')}]
-  const matches=options.filter(x=>!query||`${x.name} ${x.detail}`.toLowerCase().includes(query.toLowerCase())).slice(0,6)
-  return <div id="global-search-results" className="search-results"><span>{query?'SEARCH RESULTS':'QUICK NAVIGATION'}</span>{matches.map(x=><button key={x.name} onMouseDown={e=>e.preventDefault()} onClick={x.action}><Icon name={x.name.includes('Privacy')?'shield':x.name.includes('Connection')?'plug':'search'} size={14}/><div><b>{x.name}</b><small>{x.detail}</small></div><em>↵</em></button>)}{!matches.length&&<p>No matching analytics or actions.</p>}</div>
+type SearchOption = { name: string; detail: string; action: () => void }
+
+function SearchResults({
+  query,
+  matches,
+  listboxId,
+  activeIndex,
+  getOptionId,
+  onActiveIndexChange,
+}: {
+  query: string
+  matches: SearchOption[]
+  listboxId: string
+  activeIndex: number
+  getOptionId: (index: number) => string
+  onActiveIndexChange: (index: number) => void
+}) {
+  return (
+    <div className="search-results">
+      <span>{query ? 'SEARCH RESULTS' : 'QUICK NAVIGATION'}</span>
+      <div id={listboxId} role="listbox" aria-label="Search results">
+        {matches.map((x, index) => (
+          <div
+            key={x.name}
+            id={getOptionId(index)}
+            role="option"
+            aria-selected={index === activeIndex}
+            onMouseEnter={() => onActiveIndexChange(index)}
+            onMouseDown={e => e.preventDefault()}
+            onClick={x.action}
+          >
+            <Icon name={x.name.includes('Privacy') ? 'shield' : x.name.includes('Connection') ? 'plug' : 'search'} size={14} />
+            <div><b>{x.name}</b><small>{x.detail}</small></div>
+            <em aria-hidden="true">↵</em>
+          </div>
+        ))}
+      </div>
+      {!matches.length && <p role="status" aria-live="polite">No matching analytics or actions.</p>}
+    </div>
+  )
 }
 
 function NotificationMenu({unread,markRead,openModal}:{unread:number;markRead:()=>void;openModal:(m:ModalState)=>void}) {
