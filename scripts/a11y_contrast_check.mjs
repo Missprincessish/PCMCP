@@ -54,7 +54,7 @@ function loadDeps() {
   const axePath = tryResolve('axe-core')
   if (!pwPath || !axePath) {
     console.error(
-      'Missing playwright/playwright-core or axe-core. Install them (e.g. via NODE_PATH=/tmp/a11y-runner/node_modules) before running.',
+      'Missing playwright/playwright-core or axe-core. Run `pnpm --dir ui_src install` before running.',
     )
     process.exit(2)
   }
