@@ -68,7 +68,7 @@ export function SourcesPage({ territory, range, notify, openModal }: { territory
       {!mine.length && <div className="empty-state" data-empty-state><b>Nothing connected on this page yet</b><span>Pick a source below. Every number shown here comes from it; nothing is made up.</span></div>}
       <h3 style={{ margin: '18px 0 8px' }}>Add a source</h3>
       {!L.manage && <p className="real-note">This page can only look right now. Use "Allow adding connections" on Add Connection to add one.</p>}
-      <div className="connection-grid">{(SOURCE_OPTIONS[territory] || []).map(o => <article className="connection-card state-notconnected" key={o.type + (o.fixed?.kind || '')}><header><h3 style={{ margin: 0 }}>{o.title}</h3>{o.key ? <small style={{ opacity: .7 }}>needs your key</small> : <small style={{ opacity: .7 }}>no key needed</small>}</header><p style={{ height: 'auto', fontSize: 11 }}>{o.blurb}</p>
+      <div className="connection-grid">{(SOURCE_OPTIONS[territory] || []).map(o => <article className="connection-card state-notconnected" key={o.type + (o.fixed?.kind || '')}><header><h3 style={{ margin: 0 }}>{o.title}</h3><small className="key-badge">{o.key ? 'needs your key' : 'no key needed'}</small></header><p style={{ height: 'auto', fontSize: 11 }}>{o.blurb}</p>
         {o.help && <p style={{ height: 'auto', fontSize: 11 }}><a href={o.help[1]} target="_blank" rel="noopener noreferrer">{o.help[0]} ↗</a></p>}
         {L.manage && <div className="connection-actions"><button data-add-source={o.type} onClick={() => setAdding(adding === o ? null : o)}>{adding === o ? 'Close' : 'Connect'}</button></div>}
         {adding === o && <AddSource opt={o} notify={notify} done={() => setAdding(null)} />}</article>)}</div>
