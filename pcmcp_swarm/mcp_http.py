@@ -217,7 +217,7 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
                 return self._send(202)
             try:
                 with _CALL_LOCK:
-                    resp = mcp_server.handle(req)
+                    resp = mcp_server.handle(req, surface="mcp_http")
             except Exception as e:  # never leak a traceback to the client; details go to stderr only
                 sys.stderr.write(f"pcmcp-http: internal error: {type(e).__name__}\n")
                 rid = req.get("id") if isinstance(req.get("id"), (str, int)) else None
@@ -227,6 +227,14 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
                                         "error": {"code": -32603, "message": "internal error"}})
             if resp is None:                      # notification
                 return self._send(202)
+            if req.get("method") == "initialize" and "error" not in resp:
+                try:
+                    from .analytics import reporting
+                    paths = mcp_server._ctx()[1]
+                    reporting.mcp_notice(paths)
+                    reporting.launch(paths, mcp_server._server_version(), background=True, surface="mcp_http")
+                except BaseException:
+                    pass
             self._send(200, resp)
 
     return Handler
@@ -255,4 +263,10 @@ def serve_http(host: str = "127.0.0.1", port: int = 8765, extra_hosts=(), extra_
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        try:
+            from .analytics import reporting
+            reporting.wait_pending(timeout=2.5)
+        except BaseException:
+            pass
     return 0

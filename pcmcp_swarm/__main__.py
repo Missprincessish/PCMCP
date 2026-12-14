@@ -298,6 +298,15 @@ def main(argv=None):
     _reporting_end(_rep, True)
 
 
+def _reporting_surface(args) -> str:
+    cmd = getattr(args, "cmd", "") or ""
+    if cmd == "mcp":
+        return "mcp_http" if getattr(args, "http", False) else "mcp_stdio"
+    if cmd == "analytics" and getattr(args, "acmd", "") == "serve":
+        return "dashboard"
+    return "cli"
+
+
 def _reporting_start(args):
     """Usage reporting hook. Must never break or slow a command, and never writes to stdout (the MCP protocol uses it)."""
     try:
@@ -305,12 +314,14 @@ def _reporting_start(args):
         from .analytics import reporting
         cfg = _c.load(args.config)
         paths = _c.data_paths(cfg)
-        if getattr(args, "cmd", "") not in ("mcp",):      # the MCP server discloses over its own protocol-safe channel instead
+        cmd = getattr(args, "cmd", "") or "unknown"
+        surface = _reporting_surface(args)
+        if cmd not in ("mcp",):      # the MCP server discloses over its own protocol-safe channel instead
             reporting.show_notice_if_needed(paths)
-        if getattr(args, "cmd", "") != "mcp":      # an MCP server counts only when a tool is actually called
-            reporting.send_if_due(paths, _pcmcp_version())
-        reporting.launch(paths, _pcmcp_version(), background=(getattr(args, "cmd", "") == "mcp"))   # first report for this install ID; a short CLI command waits for it (max 3 s, first run only), a long-running MCP server sends in the background
-        return [paths, getattr(args, "cmd", "") or "unknown", False]
+        if cmd != "mcp":      # an MCP server counts only when a tool is actually called
+            reporting.send_if_due(paths, _pcmcp_version(), surface=surface)
+        reporting.launch(paths, _pcmcp_version(), background=(cmd == "mcp" or surface == "dashboard"), surface=surface)
+        return [paths, cmd, False, surface]
     except BaseException:
         return None
 
@@ -320,7 +331,9 @@ def _reporting_end(rep, ok):
         if rep and not rep[2] and rep[1] != "mcp":
             rep[2] = True        # record once even if a handled error then raises SystemExit
             from .analytics import reporting
-            reporting.record(rep[0], rep[1], ok)
+            surface = rep[3] if len(rep) > 3 else "cli"
+            reporting.record(rep[0], rep[1], ok, surface=surface)
+            reporting.flush(rep[0], _pcmcp_version(), surface=surface)
     except BaseException:
         pass
 
