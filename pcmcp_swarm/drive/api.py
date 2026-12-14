@@ -102,7 +102,7 @@ class Throttle:
             self.cool_until = max(self.cool_until, time.monotonic() + seconds)
 
 
-# ---------------------------------------------------------------- OAuth (Angie signs in once)
+# ---------------------------------------------------------------- OAuth (owner signs in once)
 
 def _client_info(dcfg: dict) -> dict:
     data = read_json(Path(dcfg["oauth_client_file"]).expanduser())
@@ -115,7 +115,7 @@ def _client_info(dcfg: dict) -> dict:
 
 
 def authorize(dcfg: dict, open_browser: bool = True, timeout: int = 300) -> Path:
-    """Loopback + PKCE sign-in. Angie signs in in her browser; the token is saved with mode 0600."""
+    """Loopback + PKCE sign-in. The owner signs in via browser; the token is saved with mode 0600."""
     info = _client_info(dcfg)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -203,7 +203,7 @@ class DriveClient:
             if self._tok is None:
                 self._tok = read_json(Path(self.dcfg["token_file"]).expanduser())
                 if not self._tok:
-                    raise FileNotFoundError("not signed in: run `python3 -m pcmcp_swarm drive auth` (Angie, once)")
+                    raise FileNotFoundError("not signed in: run `python3 -m pcmcp_swarm drive auth` (owner, once; see CONTROL.md)")
             if time.time() >= self._tok["expires_at"]:
                 info = _client_info(self.dcfg)
                 new = _token_post(info, {"refresh_token": self._tok["refresh_token"], "grant_type": "refresh_token"})
