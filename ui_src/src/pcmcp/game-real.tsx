@@ -44,13 +44,20 @@ const QUEST_STATUS: Record<string, string> = {
 }
 
 export function QuestCard({ q, accepted, onAccept }: { q: any; accepted: boolean; onAccept: (id: string) => void }) {
+  const streams: any[] = Array.isArray(q.streams) ? q.streams : []
+  const sortedStreams = streams.length > 1
+    ? [...streams].sort((a, b) => Number(!!b.alerting) - Number(!!a.alerting))
+    : streams
+  const maxVisibleStreams = 3
+  const visibleStreams = sortedStreams.slice(0, maxVisibleStreams)
+  const hiddenStreamCount = Math.max(0, (q.stream_count ?? streams.length) - visibleStreams.length)
   return <article className="quest-card" key={q.id}>
     <div className="quest-main"><div className="quest-meta"><span>REAL{q.completed ? ' · COMPLETED' : ''}</span><small>{q.source === '*' ? 'All connections' : 'One connection'}</small></div>
       <h3>Watch: {q.id}</h3>
       <div className="quest-objective"><span>REAL OBJECTIVE</span><b>{questObjective(q)}</b></div>
       {(q.stream_count ?? 1) <= 1
         ? <div className="qc-reading"><span>CURRENT READING</span><b>{q.current == null ? 'unavailable' : `${q.current} ${q.unit || ''}`}</b>{q.observed_at && <small>read {ago(q.observed_at)}</small>}</div>
-        : <div className="qc-reading"><span>{q.stream_count} STREAMS</span><b>{(q.streams || []).map((s: any) => `${s.connection} / ${s.entity}: ${s.current == null ? 'unavailable' : s.current}${s.alerting ? ' (alerting)' : ''}`).join(' · ')}</b></div>}
+        : <div className="qc-reading qc-reading-multi"><span>{q.stream_count} STREAMS</span><ul className="qc-stream-list">{visibleStreams.map((s: any, idx: number) => <li key={`${s.connection}-${s.entity}-${idx}`} title={`${s.connection} / ${s.entity}: ${s.current == null ? 'unavailable' : s.current}${s.alerting ? ' (alerting)' : ''}`}><b>{s.connection} / {s.entity}:</b> {s.current == null ? 'unavailable' : s.current}{s.alerting ? ' (alerting)' : ''}</li>)}</ul>{hiddenStreamCount > 0 && <small className="qc-stream-more">+{hiddenStreamCount} more stream{hiddenStreamCount === 1 ? '' : 's'}</small>}</div>}
       <div className="qc-status">{QUEST_STATUS[q.status] || q.status}</div>
     </div>
     <footer><span>XP reward: {q.reward_xp == null ? 'not set' : q.reward_xp}</span><button disabled={accepted || q.completed} onClick={() => onAccept(q.id)}>{q.completed ? 'DONE' : accepted ? 'WATCHING' : 'ACCEPT QUEST'}</button></footer></article>
@@ -94,16 +101,16 @@ export function RealBossBattles({ openModal }: { openModal: (m: any) => void }) 
       const hasTarget = !!b.target
       const liveTerritory = paired && live.liveFor(b.territory)
       const showHealth = hasTarget && b.health_pct != null
-      return <article className={`boss-card boss-${b.territory}`} key={b.name} style={paired ? undefined : { opacity: .6 }}><div className="boss-art"><BossVisual type={b.territory} /></div>
+      return <article className={`boss-card boss-${b.territory}${paired ? '' : ' boss-card-locked'}`} key={b.name}><div className="boss-art"><BossVisual type={b.territory} /></div>
         <div><small>{b.problem} · {!paired ? 'LOCKED' : hasTarget ? 'TARGET SET' : liveTerritory ? 'AWAITING YOUR TARGET' : 'NO REAL SOURCE'}</small><h3>{b.name}</h3>
-          <div className="boss-health" style={showHealth ? undefined : { opacity: .45 }}><span>HEALTH{showHealth ? '' : ' · unavailable'}</span><div><i style={{ width: `${showHealth ? b.health_pct : 0}%` }} /></div><b>{showHealth ? `${b.health_pct}%` : '—'}</b></div>
+          <div className={`boss-health${showHealth ? '' : ' boss-health-unavailable'}`}><span>HEALTH{showHealth ? '' : ' · unavailable'}</span><div><i style={{ width: `${showHealth ? b.health_pct : 0}%` }} /></div><b>{showHealth ? `${b.health_pct}%` : '—'}</b></div>
           <p>{!paired ? 'Locked until you pair with PCMCP and set this boss target.'
             : b.defeated ? 'Defeated: the real metric moved from where it started to your target. Recorded.'
             : hasTarget ? (b.status === 'already at target when set: nothing to battle' ? `Already at your target when you set it (${b.baseline}). There is nothing to battle until it slips.`
               : b.current == null ? 'Target set, waiting for a fresh real reading.' : `Current real reading: ${b.current}. Health falls only with verified progress toward ${b.target.target} (${dirWord(b.target.direction)}).`)
             : liveTerritory ? `No target set. This boss is a metric awaiting an anomaly rule you set, not a confirmed problem.`
             : 'Not active: no real connection for this territory, so no boss is spawned.'}</p>
-          <button onClick={() => openModal({ eyebrow: 'BOSS · REAL DATA', title: b.name, content: <div><p>{b.problem}.</p><p>{hasTarget ? `Source: ${b.target.connection} / ${b.target.metric}. Target: ${dirWord(b.target.direction)} ${b.target.target}. Current real reading: ${b.current ?? 'none yet'}.` : 'No target set yet. Open Game Setup to choose the source, metric and target.'}</p><p>Battles never change anything; health only falls through verified real progress.</p></div> })}>INSPECT</button></div></article>
+          <button onClick={() => openModal({ live: true, eyebrow: 'BOSS · REAL DATA', title: b.name, content: <div><p>{b.problem}.</p><p>{hasTarget ? `Source: ${b.target.connection} / ${b.target.metric}. Target: ${dirWord(b.target.direction)} ${b.target.target}. Current real reading: ${b.current ?? 'none yet'}.` : 'No target set yet. Open Game Setup to choose the source, metric and target.'}</p><p>Battles never change anything; health only falls through verified real progress.</p></div> })}>INSPECT</button></div></article>
     })}</div></GamePage>
 }
 
@@ -120,7 +127,7 @@ export function RealGameFeed({ paused, setPaused }: { paused: boolean; setPaused
   const { notifications } = useRealGame()
   const events = notifications.slice(0, 8)
   return <div className={`game-feed ${paused ? 'paused' : ''}`}><span className="feed-label">REALM FEED · REAL</span>
-    <div className="feed-track" style={{ paddingLeft: 205 }}>{events.length
+    <div className="feed-track">{events.length
       ? events.map((n: any, i: number) => <span key={i}><b>{n.title}:</b> {n.detail} <small>{ago(n.at)}</small></span>)
       : <span>No real events yet. Watch-rule firings and real connection problems appear here, nothing else.</span>}</div>
     <button onClick={() => setPaused(!paused)}>{paused ? 'RESUME' : 'PAUSE'}</button></div>
@@ -152,7 +159,7 @@ export function RealAchievements() {
         const pct = a.current == null ? null : Math.max(0, Math.min(100, Math.round(a.direction === 'min' ? 100 * a.current / a.threshold : (a.current <= a.threshold ? 100 : 100 * a.threshold / a.current))))
         return <article className="achievement-card" key={a.id || i}><span className={`rarity ${a.achieved ? 'epic' : ''}`}>{a.achieved ? 'ACHIEVED · REAL' : 'TRACKING'}</span><h3>{a.name}</h3><p>{a.metric} {a.direction === 'min' ? 'at or above' : 'at or below'} {a.threshold}. Reward: {a.reward_xp} XP.</p><div className="quest-progress"><div><i style={{ width: `${pct ?? 0}%` }} /></div><span>{pct == null ? 'no reading yet' : `${a.current} / ${a.threshold}`}</span></div></article>
       })}
-      {!list.length && <article className="achievement-card" style={{ opacity: .45 }}><span className="rarity">NOT SET</span><h3>No achievements set</h3><p>Open Game Setup to name an achievement, pick a real metric and set its threshold and XP reward. It starts tracking immediately.</p></article>}
+      {!list.length && <article className="achievement-card achievement-card-empty"><span className="rarity">NOT SET</span><h3>No achievements set</h3><p>Open Game Setup to name an achievement, pick a real metric and set its threshold and XP reward. It starts tracking immediately.</p></article>}
     </div></GamePage>
 }
 

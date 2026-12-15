@@ -32,7 +32,7 @@ from . import registry as reg_mod
 from . import runner, scanner
 from .util import atomic_write_json, is_within, now_iso, read_json, read_jsonl
 
-SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
+SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 
 TOOLS = [
     {
@@ -444,7 +444,7 @@ def _handle(req: dict) -> dict | None:
         if not isinstance(params, dict):
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
         want = params.get("protocolVersion", "")
-        version = want if want in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
+        version = want if want in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[-1]
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False},
