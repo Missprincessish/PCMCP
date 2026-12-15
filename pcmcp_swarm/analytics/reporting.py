@@ -52,8 +52,11 @@ NOTICE_TEXT = (
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 _DAY = "%Y-%m-%d"
 SURFACES = frozenset({"cli", "mcp_stdio", "mcp_http", "dashboard"})
-POST_TIMEOUT = 5
-IMMEDIATE_RETRY_DELAY = 0.5
+POST_TIMEOUT = 2.0
+IMMEDIATE_RETRY_DELAY = 0.25
+FLUSH_BUDGET = 2.5
+CLI_WAIT_BUDGET = 0.5
+SHUTDOWN_WAIT_BUDGET = 0.5
 _LAST_RETRY_REASON = threading.local()
 _BG_LOCK = threading.Lock()
 _BG_THREADS: list[threading.Thread] = []
@@ -96,7 +99,7 @@ def _spawn_bg(fn) -> threading.Thread:
     return t
 
 
-def wait_pending(timeout: float = 2.5) -> bool:
+def wait_pending(timeout: float = SHUTDOWN_WAIT_BUDGET) -> bool:
     """Wait up to `timeout` seconds for tracked background reporting threads to finish. Never raises."""
     try:
         deadline = time.monotonic() + max(0.0, float(timeout))
@@ -461,7 +464,7 @@ def launch(paths, version: str = None, transport=None, background: bool = True, 
         def work():
             v = version if version is not None else _resolve_version()
             if background and transport is None:
-                return flush(paths, v, surface=surf)
+                return flush(paths, v, surface=surf, budget=FLUSH_BUDGET)
             return send_if_due(paths, v, transport=transport, surface=surf)
         if background and transport is None:
             _spawn_bg(work)
@@ -522,12 +525,14 @@ def _retry_backoff(attempt: int) -> int:
     return BACKOFF_RETRY_STEPS[idx]
 
 
-def send_if_due(paths, version: str, transport=None, today: str = None, now: float = None, surface: str = None) -> str:
+def send_if_due(paths, version: str, transport=None, today: str = None, now: float = None, surface: str = None, deadline: float = None) -> str:
     """Send the oldest unreported day. Returns 'off'|'no-destination'|'not-due'|'waiting'|'busy'|'paused'|'sent'|'failed'|'rejected'|'stale'.
     Never raises. Three steps so the network is never used while a lock is held and a slow send can never overwrite a later choice:
       1. under lock: freeze ONE pending event (uuid, request id, counts) and save it with an in-flight marker, then release;
       2. send; 3. under lock: reload, and apply the result only if the owner's choice generation and our pending uuid are unchanged."""
     try:
+        if deadline is not None and time.monotonic() >= deadline:
+            return "failed"
         now = now if now is not None else time.time()
         req_surface = _clean_surface(surface)
         with _Lock(paths):
@@ -578,7 +583,10 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
             rid, att = pend["request_id"], pend["attempt"]
             _save(paths, s)
         _LAST_RETRY_REASON.value = None
-        res = (transport or _post_v1)(ev, rid, att)
+        if transport is not None:
+            res = transport(ev, rid, att)
+        else:
+            res = _post_v1(ev, rid, att, deadline=deadline)
         is_retry = (res == "retry" or (isinstance(res, str) and res.startswith("retry:")))
         retry_reason = (res if (isinstance(res, str) and res.startswith("retry:"))
                         else (getattr(_LAST_RETRY_REASON, "value", None) if transport is None else None) or "retry:transient")
@@ -619,19 +627,22 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
         return "failed"
 
 
-def flush(paths, version: str = None, transport=None, today: str = None, now: float = None, max_events: int = 5, surface: str = None) -> list:
-    """Drain up to `max_events` ready events in one pass (e.g. first_report + active_day, or backlogged days). Never raises."""
+def flush(paths, version: str = None, transport=None, today: str = None, now: float = None, max_events: int = 5, surface: str = None, budget: float = FLUSH_BUDGET) -> list:
+    """Drain up to `max_events` ready events in one pass within `budget` seconds (None for unbounded). Never raises."""
     v = version if version is not None else _resolve_version()
+    deadline = (time.monotonic() + max(0.0, float(budget))) if budget is not None else None
     results = []
     for _ in range(max(1, int(max_events))):
-        r = send_if_due(paths, v, transport=transport, today=today, now=now, surface=surface)
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        r = send_if_due(paths, v, transport=transport, today=today, now=now, surface=surface, deadline=deadline)
         results.append(r)
         if r != "sent":
             break
     return results
 
 
-def flush_async(paths, version: str = None, surface: str = None, max_events: int = 5) -> str:
+def flush_async(paths, version: str = None, surface: str = None, max_events: int = 5, budget: float = FLUSH_BUDGET) -> str:
     """Trigger a tracked background flush only when reporting is active, a destination is set, and work is ready."""
     try:
         if not DESTINATION:
@@ -649,13 +660,13 @@ def flush_async(paths, version: str = None, surface: str = None, max_events: int
             return "waiting"
         v = version if version is not None else _resolve_version()
         surf = _clean_surface(surface)
-        _spawn_bg(lambda: flush(paths, v, max_events=max_events, surface=surf))
+        _spawn_bg(lambda: flush(paths, v, max_events=max_events, surface=surf, budget=budget))
         return "scheduled"
     except BaseException:
         return "failed"
 
 
-def _post_v1_once(ev, request_id, attempt) -> str:
+def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
     """Single PostHog capture v1 HTTP POST. Returns 'ok', 'retry:<why>', or 'rejected:<why>'."""
     import urllib.error
     host = DESTINATION["host"]
@@ -667,8 +678,9 @@ def _post_v1_once(ev, request_id, attempt) -> str:
                                  headers={"Authorization": "Bearer " + DESTINATION["token"], "Content-Type": "application/json",
                                           "User-Agent": "pcmcp-reporting", "PostHog-Sdk-Info": "pcmcp-reporting/1",
                                           "PostHog-Request-Id": request_id, "PostHog-Attempt": str(attempt), "PostHog-Request-Timestamp": now})
+    req_timeout = POST_TIMEOUT if timeout is None else max(0.05, float(timeout))
     try:
-        with urllib.request.urlopen(req, timeout=POST_TIMEOUT) as r:
+        with urllib.request.urlopen(req, timeout=req_timeout) as r:
             data = json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
         return ("retry:http_%d" % e.code) if e.code in (404, 408, 429, 500, 502, 503, 504) else ("rejected:http_%d" % e.code)
@@ -684,15 +696,29 @@ def _post_v1_once(ev, request_id, attempt) -> str:
     return "rejected:" + str(res.get("details", "drop"))[:40]
 
 
-def _post_v1(ev, request_id, attempt) -> str:
+def _post_v1(ev, request_id, attempt, deadline: float = None) -> str:
     """PostHog capture v1 (https://posthog.com/docs/api/capture-v1). Returns 'ok', 'retry', or 'rejected:<why>'.
-    Performs 1 fast immediate retry on transient HTTP/network failures before parking the outbox event."""
+    Performs at most 1 fast immediate retry on non-timeout transient failures if sufficient budget remains."""
     _LAST_RETRY_REASON.value = None
-    r = _post_v1_once(ev, request_id, attempt)
-    if r.startswith("retry:"):
-        if IMMEDIATE_RETRY_DELAY > 0:
-            time.sleep(IMMEDIATE_RETRY_DELAY)
-        r = _post_v1_once(ev, request_id, attempt)
+    if deadline is not None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            _LAST_RETRY_REASON.value = "retry:budget_exceeded"
+            return "retry"
+        first_timeout = min(POST_TIMEOUT, rem)
+    else:
+        first_timeout = POST_TIMEOUT
+    r = _post_v1_once(ev, request_id, attempt, timeout=first_timeout)
+    if r.startswith("retry:") and r not in ("retry:TimeoutError", "retry:timeout"):
+        can_retry = True
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            can_retry = rem > (IMMEDIATE_RETRY_DELAY + 0.2)
+        if can_retry:
+            if IMMEDIATE_RETRY_DELAY > 0:
+                time.sleep(IMMEDIATE_RETRY_DELAY)
+            retry_timeout = POST_TIMEOUT if deadline is None else min(POST_TIMEOUT, max(0.05, deadline - time.monotonic()))
+            r = _post_v1_once(ev, request_id, attempt, timeout=retry_timeout)
     if r.startswith("retry:"):
         _LAST_RETRY_REASON.value = r
         return "retry"

@@ -122,6 +122,7 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
                                         "error": {"code": -32603, "message": "internal error"}})
             if resp is None:                      # notification
                 return self._send(202)
+            self._send(200, resp)
             if req.get("method") == "initialize" and "error" not in resp:
                 try:
                     from .analytics import reporting
@@ -130,7 +131,6 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
                     reporting.launch(paths, mcp_server._server_version(), background=True, surface="mcp_http")
                 except BaseException:
                     pass
-            self._send(200, resp)
 
     return Handler
 
@@ -161,7 +161,7 @@ def serve_http(host: str = "127.0.0.1", port: int = 8765, extra_hosts=(), extra_
     finally:
         try:
             from .analytics import reporting
-            reporting.wait_pending(timeout=2.5)
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
         except BaseException:
             pass
     return 0
