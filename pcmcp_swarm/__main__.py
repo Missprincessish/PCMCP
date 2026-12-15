@@ -335,7 +335,7 @@ def _reporting_end(rep, ok):
             reporting.record(rep[0], rep[1], ok, surface=surface)
             if surface == "cli":
                 reporting.flush_async(rep[0], _pcmcp_version(), surface=surface, budget=reporting.FLUSH_BUDGET)
-                reporting.wait_pending(timeout=reporting.CLI_WAIT_BUDGET)
+                reporting.wait_pending(timeout=reporting.exit_wait_budget())
     except BaseException:
         pass
 
