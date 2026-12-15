@@ -6,8 +6,9 @@ notifications/message logging notification right after the initialize reply (so 
 it). Showing it is what turns reporting ON by default; there is no prompt and no waiting. An explicit OFF (CLI, dashboard
 Privacy page) persists and clears all pending data; DO_NOT_TRACK=1 or PCMCP_TELEMETRY=0 override everything with no notice.
 Sending: one event per UTC day of real use (an idle running server is never counted). The pending event is saved before the
-network call, with a thread lock plus a file lock (each bounded at 10 s). A temporary failure is retried at most every
-BACKOFF_RETRY seconds with the same event ID (the receiver drops duplicates); a final rejection (bad token, quota, drop)
+network call, with a thread lock plus a file lock (each bounded at 10 s). A temporary failure (timeout included) is retried
+once in the same run, then after BACKOFF_RETRY_STEPS seconds (15 s first, capped at BACKOFF_RETRY), always with the same event
+ID (the receiver drops duplicates); a final rejection (bad token, quota, drop)
 closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. Destination is a constant
 that is None unless a provider has been deliberately configured and reviewed; with None nothing is sent anywhere.
 Python 3.9+, standard library only.
@@ -52,14 +53,16 @@ NOTICE_TEXT = (
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 _DAY = "%Y-%m-%d"
 SURFACES = frozenset({"cli", "mcp_stdio", "mcp_http", "dashboard"})
-POST_TIMEOUT = 2.0
-IMMEDIATE_RETRY_DELAY = 0.25
+POST_TIMEOUT = 5.0             # one HTTP attempt; a cold first connection (DNS, TLS, proxy) can take several seconds
+IMMEDIATE_RETRY_DELAY = 0.5    # pause before the one in-run retry, which also covers a timed-out first attempt
 FLUSH_BUDGET = 2.5
+FIRST_REPORT_BUDGET = 12.0     # first report of an install: room for a full attempt, the pause and a full retry
 CLI_WAIT_BUDGET = 0.5
 SHUTDOWN_WAIT_BUDGET = 0.5
 _LAST_RETRY_REASON = threading.local()
 _BG_LOCK = threading.Lock()
 _BG_THREADS: list[threading.Thread] = []
+_FIRST_ACTIVE = threading.Event()   # set while this process is sending its install's first report
 
 
 def _clean_surface(surface) -> str | None:
@@ -97,6 +100,12 @@ def _spawn_bg(fn) -> threading.Thread:
         _BG_THREADS.append(t)
     t.start()
     return t
+
+
+def exit_wait_budget() -> float:
+    """How long a short CLI command waits on exit for background reports: CLI_WAIT_BUDGET normally, FIRST_REPORT_BUDGET
+    only while this process is sending the install's first report (once per install), so that report is not cut off."""
+    return FIRST_REPORT_BUDGET if _FIRST_ACTIVE.is_set() else CLI_WAIT_BUDGET
 
 
 def wait_pending(timeout: float = SHUTDOWN_WAIT_BUDGET) -> bool:
@@ -462,10 +471,14 @@ def launch(paths, version: str = None, transport=None, background: bool = True, 
         if not DESTINATION and transport is None:
             return "queued"
         def work():
-            v = version if version is not None else _resolve_version()
-            if background and transport is None:
-                return flush(paths, v, surface=surf, budget=FLUSH_BUDGET)
-            return send_if_due(paths, v, transport=transport, surface=surf)
+            try:
+                v = version if version is not None else _resolve_version()
+                if background and transport is None:
+                    return flush(paths, v, surface=surf, budget=FIRST_REPORT_BUDGET)
+                return send_if_due(paths, v, transport=transport, surface=surf)
+            finally:
+                _FIRST_ACTIVE.clear()
+        _FIRST_ACTIVE.set()
         if background and transport is None:
             _spawn_bg(work)
             return "scheduled"
@@ -513,7 +526,7 @@ def preview_event(paths, version: str) -> dict:
 
 
 BACKOFF_RETRY = 600       # max seconds between attempts after repeated temporary failures
-BACKOFF_RETRY_STEPS = (120, 300, BACKOFF_RETRY)
+BACKOFF_RETRY_STEPS = (15, 60, 300, BACKOFF_RETRY)   # seconds after the 1st, 2nd, 3rd, 4th+ failed send
 BACKOFF_FINAL = 21600     # after a final rejection (bad token, quota, drop): try again in 6 h at most
 
 
@@ -698,7 +711,7 @@ def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
 
 def _post_v1(ev, request_id, attempt, deadline: float = None) -> str:
     """PostHog capture v1 (https://posthog.com/docs/api/capture-v1). Returns 'ok', 'retry', or 'rejected:<why>'.
-    Performs at most 1 fast immediate retry on non-timeout transient failures if sufficient budget remains."""
+    Performs at most 1 fast immediate retry on any transient failure (timeouts included) if sufficient budget remains."""
     _LAST_RETRY_REASON.value = None
     if deadline is not None:
         rem = deadline - time.monotonic()
@@ -709,7 +722,7 @@ def _post_v1(ev, request_id, attempt, deadline: float = None) -> str:
     else:
         first_timeout = POST_TIMEOUT
     r = _post_v1_once(ev, request_id, attempt, timeout=first_timeout)
-    if r.startswith("retry:") and r not in ("retry:TimeoutError", "retry:timeout"):
+    if r.startswith("retry:"):
         can_retry = True
         if deadline is not None:
             rem = deadline - time.monotonic()

@@ -129,17 +129,20 @@ class OutboxReliabilityTests(unittest.TestCase):
         R.acknowledge(self.paths, "on")
         R.record(self.paths, "status", True, day="2026-12-01")
         tr_retry = lambda ev, rid, att: "retry:timeout"
-        # Attempt 1 -> 120s backoff
+        # Attempt 1 -> 15s backoff (seconds, not minutes)
         self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1000), "failed")
         self.assertEqual(R.status(self.paths)["last_error"]["result"], "retry:timeout")
-        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1100), "waiting")
-        # Attempt 2 at +121s -> 300s backoff
-        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1121), "failed")
+        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1010), "waiting")
+        # Attempt 2 at +16s -> 60s backoff
+        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1016), "failed")
+        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1070), "waiting")
+        # Attempt 3 at +61s -> 300s backoff
+        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1077), "failed")
         self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1370), "waiting")
-        # Attempt 3 at +301s -> 600s (BACKOFF_RETRY) cap
-        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1422), "failed")
-        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=2000), "waiting")
-        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=lambda *a: "ok", now=2023), "sent")
+        # Attempt 4 at +301s -> 600s (BACKOFF_RETRY) cap
+        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1378), "failed")
+        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=tr_retry, now=1970), "waiting")
+        self.assertEqual(R.send_if_due(self.paths, "1.9.0", transport=lambda *a: "ok", now=1979), "sent")
         self.assertIsNone(R.status(self.paths)["last_error"])
 
     def test_flush_drains_first_report_and_multiple_days_with_allowlisted_surface(self):
@@ -366,6 +369,9 @@ class EntryPointReportingTests(unittest.TestCase):
         cap = _FakeCaptureServer(gate=gate)
         try:
             R.show_notice_if_needed(self.paths, err=io.StringIO())
+            st = R._load(self.paths); st["first_reported"] = "2026-11-30"; R._save(self.paths, st)
+            # steady state: the install's first report is already sent. A first run may wait up to FIRST_REPORT_BUDGET
+            # on exit so that report is not cut off (tests/test_first_report_slow_network.py)
             R.record(self.paths, "status", True, day="2026-12-01")  # pre-existing due event
             out_buf = io.StringIO()
             with mock.patch.object(R, "DESTINATION", cap.destination), \
