@@ -553,43 +553,45 @@ export function LiveStatusBar({
     }
   };
   return (
-    <div className="custom-connection" data-live-status={L.status} style={{ alignItems: "center" }}>
+    <div className="custom-connection live-status-bar" data-live-status={L.status}>
       <div>
         <span>LIVE DATA · YOUR PCMCP</span>
         <p style={{ margin: "4px 0 0" }}>{msg}</p>
         {L.status === "offline" && <StartHelp notify={notify} />}
       </div>
-      {L.status === "unpaired" && (
-        <button className="primary-button" onClick={doPair}>
-          Pair with PCMCP
-        </button>
-      )}
-      {L.status === "error" && (
-        <button className="secondary-button" onClick={() => L.refresh()}>
-          Check again
-        </button>
-      )}
-      {L.status === "paired" && !L.manage && (
-        <button className="secondary-button" onClick={doPair}>
-          Allow adding connections
-        </button>
-      )}
-      {L.status === "paired" && (
-        <button
-          className="secondary-button"
-          onClick={() => {
-            L.unpair();
-            notify("Disconnected from PCMCP. Your data stays on your computer.");
-          }}
-        >
-          Unpair
-        </button>
-      )}
-      {L.status === "offline" && (
-        <button className="secondary-button" onClick={() => L.refresh()}>
-          Check again
-        </button>
-      )}
+      <div className="live-status-actions">
+        {L.status === "unpaired" && (
+          <button className="primary-button" onClick={doPair}>
+            Pair with PCMCP
+          </button>
+        )}
+        {L.status === "error" && (
+          <button className="secondary-button" onClick={() => L.refresh()}>
+            Check again
+          </button>
+        )}
+        {L.status === "paired" && !L.manage && (
+          <button className="secondary-button" onClick={doPair}>
+            Allow adding connections
+          </button>
+        )}
+        {L.status === "paired" && (
+          <button
+            className="secondary-button"
+            onClick={() => {
+              L.unpair();
+              notify("Disconnected from PCMCP. Your data stays on your computer.");
+            }}
+          >
+            Unpair
+          </button>
+        )}
+        {L.status === "offline" && (
+          <button className="secondary-button" onClick={() => L.refresh()}>
+            Check again
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -635,11 +637,13 @@ export function LiveCardBlock({
   name,
   openModal,
   notify,
+  showBlurb = true,
 }: {
   territory: string;
   name: string;
   openModal: (m: any) => void;
   notify: (s: string) => void;
+  showBlurb?: boolean;
 }) {
   const L = useLive();
   const map = LIVE_MAP[territory];
@@ -796,9 +800,11 @@ export function LiveCardBlock({
     });
   return (
     <div data-live-card={territory} data-live-state="none">
-      <div className="permission-row">
-        <span>{map.blurb}</span>
-      </div>
+      {showBlurb && (
+        <div className="permission-row">
+          <span>{map.blurb}</span>
+        </div>
+      )}
       <div className="connection-actions">
         <button onClick={doOpen}>Connect real data</button>
       </div>

@@ -1,5 +1,5 @@
 // Files & Storage (1.5.0): many folders, each its own named card, grouped into project tabs. Real readings only.
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { statusTag } from "./pcmcp-client.js";
 import type { Connection } from "./pcmcp-client.js";
 import { useLive, ago, formatValue, LiveStatusBar, IN_APP } from "./live";
@@ -98,6 +98,7 @@ export function FilesPage({
   const [adding, setAdding] = useState(false);
   const shown = folders.filter((f) => tab === "__all" || projectOf(f) === tab);
   const hasUntabbed = folders.some((f) => projectOf(f) === NO_TAB);
+  const allTabRef = useRef<HTMLButtonElement>(null);
   const addTab = (e: React.FormEvent) => {
     e.preventDefault();
     const t = newTab.trim();
@@ -118,6 +119,7 @@ export function FilesPage({
     }
     saveTabs(extraTabs.filter((x) => x !== t));
     setTab("__all");
+    allTabRef.current?.focus();
   };
 
   return (
@@ -151,6 +153,8 @@ export function FilesPage({
       )}
       <div className="project-tabs" role="tablist" aria-label="Project tabs">
         <button
+          ref={allTabRef}
+          type="button"
           role="tab"
           aria-selected={tab === "__all"}
           className={tab === "__all" ? "active" : ""}
@@ -158,22 +162,43 @@ export function FilesPage({
         >
           All folders<em>{folders.length}</em>
         </button>
-        {tabs.map((t) => (
-          <button
-            role="tab"
-            key={t}
-            aria-selected={tab === t}
-            className={tab === t ? "active" : ""}
-            onClick={() => setTab(t)}
-            onDoubleClick={() => removeTab(t)}
-            title="Double-click to remove an empty tab"
-          >
-            {t}
-            <em>{folders.filter((f) => projectOf(f) === t).length}</em>
-          </button>
-        ))}
+        {tabs.map((t) => {
+          const count = folders.filter((f) => projectOf(f) === t).length;
+          const isEmpty = count === 0;
+          return (
+            <span className="project-tab-item" key={t}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                className={tab === t ? "active" : ""}
+                onClick={() => setTab(t)}
+                onDoubleClick={() => removeTab(t)}
+                title={
+                  isEmpty
+                    ? "Double-click or use the remove button to remove this empty tab"
+                    : undefined
+                }
+              >
+                {t}
+                <em>{count}</em>
+              </button>
+              {isEmpty && (
+                <button
+                  type="button"
+                  className="tab-remove"
+                  aria-label={`Remove empty tab ${t}`}
+                  onClick={() => removeTab(t)}
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          );
+        })}
         {hasUntabbed && (
           <button
+            type="button"
             role="tab"
             aria-selected={tab === NO_TAB}
             className={tab === NO_TAB ? "active" : ""}

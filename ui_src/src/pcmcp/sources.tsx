@@ -266,11 +266,7 @@ export function SourcesPage({
               >
                 <header>
                   <h3 style={{ margin: 0 }}>{o.title}</h3>
-                  {o.key ? (
-                    <small style={{ opacity: 0.7 }}>needs your key</small>
-                  ) : (
-                    <small style={{ opacity: 0.7 }}>no key needed</small>
-                  )}
+                  <small className="key-badge">{o.key ? "needs your key" : "no key needed"}</small>
                 </header>
                 <p style={{ height: "auto", fontSize: 11 }}>{o.blurb}</p>
                 {o.help && (

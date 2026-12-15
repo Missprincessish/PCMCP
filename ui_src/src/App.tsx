@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useDismissableOverlay } from "./pcmcp/a11y";
 import {
   LIVE_MAP,
   MULTI_MAP,
@@ -201,6 +202,7 @@ type ModalState = {
   content: React.ReactNode;
   wide?: boolean;
   live?: boolean;
+  simulated?: boolean;
 } | null;
 
 function usePersistentState<T>(key: string, initial: T) {
@@ -268,6 +270,8 @@ const navIcons: Record<string, string> = {
   spark: "M12 2l1.5 6.5L20 12l-6.5 1.5L12 20l-1.5-6.5L4 12l6.5-3.5z",
   lock: "M6 10h12v10H6zm3 0V7a3 3 0 016 0v3",
   eye: "M3 12s3-5 9-5 9 5 9 5-3 5-9 5-9-5-9-5zm9 3a3 3 0 100-6 3 3 0 000 6z",
+  panelLeft: "M4 5a2 2 0 012-2h12a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm5-2v18",
+  panelRight: "M4 5a2 2 0 012-2h12a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm11-2v18",
 };
 
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -549,10 +553,10 @@ function StartHere({ go }: { go: (v: ProView) => void }) {
   );
 }
 
-// Weekly report (Settings): every 7 days while PCMCP is open, save a report of real readings to Documents/PCMCP Reports.
+// Weekly report (Settings): opt-in (off by default); when enabled, every 7 days while PCMCP is open, save a report of real readings to Documents/PCMCP Reports.
 function WeeklyReport({ notify }: { notify: (s: string) => void }) {
   const L = useLive();
-  const [on] = usePref(P.weekly, true);
+  const [on] = usePref(P.weekly, false);
   const [last, setLast] = usePref<string>(P.weeklyLast, "");
   useEffect(() => {
     if (!on || L.status !== "paired" || !L.manage || !L.connections.length) return;
@@ -710,11 +714,51 @@ function EmptyState({
 function Professional(p: ProfessionalProps) {
   const live = useLive();
   const [activeNav, setActiveNav] = useState("Overview");
+  const [isCompactIntel, setIsCompactIntel] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 1099px)").matches,
+  );
+  const [isMobileNav, setIsMobileNav] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches,
+  );
+  const [intelDrawerOpen, setIntelDrawerOpen] = useState(false);
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    const mqIntel = window.matchMedia("(max-width: 1099px)");
+    const mqNav = window.matchMedia("(max-width: 767px)");
+    const sync = () => {
+      setIsCompactIntel(mqIntel.matches);
+      setIsMobileNav(mqNav.matches);
+      if (!mqIntel.matches) setIntelDrawerOpen(false);
+      if (!mqNav.matches) setSidebarDrawerOpen(false);
+    };
+    sync();
+    mqIntel.addEventListener("change", sync);
+    mqNav.addEventListener("change", sync);
+    return () => {
+      mqIntel.removeEventListener("change", sync);
+      mqNav.removeEventListener("change", sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarDrawerOpen && !intelDrawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSidebarDrawerOpen(false);
+        setIntelDrawerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarDrawerOpen, intelDrawerOpen]);
+
   useEffect(() => {
     const h = (e: any) => {
       p.setView(e.detail);
       p.setSelectedTerritory(null);
       setActiveNav("Overview");
+      setSidebarDrawerOpen(false);
     };
     window.addEventListener("pcmcp-go", h);
     return () => window.removeEventListener("pcmcp-go", h);
@@ -730,6 +774,51 @@ function Professional(p: ProfessionalProps) {
   const [expandedWidget, setExpandedWidget] = useState<string | null>(null);
   const [hiddenWidgets, setHiddenWidgets] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const searchWrapRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const suppressSearchFocusRef = useRef(false);
+  const notifWrapRef = useRef<HTMLDivElement>(null);
+  const notifBtnRef = useRef<HTMLButtonElement>(null);
+  const profileWrapRef = useRef<HTMLDivElement>(null);
+  const profileBtnRef = useRef<HTMLButtonElement>(null);
+
+  useDismissableOverlay(
+    p.searchOpen,
+    () => {
+      suppressSearchFocusRef.current = true;
+      p.setSearchOpen(false);
+      queueMicrotask(() => {
+        suppressSearchFocusRef.current = false;
+      });
+    },
+    searchWrapRef,
+    searchInputRef,
+  );
+  useDismissableOverlay(
+    p.notificationOpen,
+    () => p.setNotificationOpen(false),
+    notifWrapRef,
+    notifBtnRef,
+  );
+  useDismissableOverlay(
+    p.profileOpen,
+    () => p.setProfileOpen(false),
+    profileWrapRef,
+    profileBtnRef,
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (document.querySelector("dialog[open]")) return;
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        p.setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [p.setSearchOpen]);
   const [seenAt, setSeenAt] = usePersistentState<string>("pcmcp-notif-seen", ""); // unread = real notifications newer than this stored time
   const liveNotes = live.status === "paired" ? live.notifications : [];
   const unread = liveNotes.filter((n: any) => String(n.at) > seenAt).length;
@@ -748,6 +837,7 @@ function Professional(p: ProfessionalProps) {
   ];
 
   const selectNav = (name: string) => {
+    setSidebarDrawerOpen(false);
     if (name === "Overview") {
       p.setView("overview");
       setActiveNav(name);
@@ -770,16 +860,45 @@ function Professional(p: ProfessionalProps) {
     }
   };
 
+  const toggleSidebar = () => {
+    if (isMobileNav) {
+      setSidebarDrawerOpen((v) => !v);
+      setIntelDrawerOpen(false);
+    } else {
+      p.setSidebarOpen(!p.sidebarOpen);
+    }
+  };
+
+  const toggleIntel = () => {
+    if (isCompactIntel) {
+      setIntelDrawerOpen((v) => !v);
+      setSidebarDrawerOpen(false);
+    } else {
+      p.setIntelOpen(!p.intelOpen);
+    }
+  };
+
+  const closeDrawers = () => {
+    setSidebarDrawerOpen(false);
+    setIntelDrawerOpen(false);
+  };
+
+  const sidebarExpanded = isMobileNav ? sidebarDrawerOpen : p.sidebarOpen;
+  const intelExpanded = isCompactIntel ? intelDrawerOpen : p.intelOpen;
+  const hasOpenDrawer = (isMobileNav && sidebarDrawerOpen) || (isCompactIntel && intelDrawerOpen);
+
   return (
     <div
-      className={`pro-shell ${!p.sidebarOpen ? "sidebar-collapsed" : ""} ${!p.intelOpen ? "intel-collapsed" : ""} `}
+      className={`pro-shell ${!p.sidebarOpen && !isMobileNav ? "sidebar-collapsed" : ""} ${!p.intelOpen && !isCompactIntel ? "intel-collapsed" : ""} ${hasOpenDrawer ? "has-drawer-open" : ""}`}
     >
       <header className="pro-topbar">
         <button
           className="brand"
           onClick={() => {
             p.setView("overview");
+            p.setSelectedTerritory(null);
             setActiveNav("Overview");
+            closeDrawers();
           }}
         >
           <Logo />
@@ -794,17 +913,21 @@ function Professional(p: ProfessionalProps) {
           </span>
         </div>
         <div className="top-actions">
-          <div className={`global-search ${p.searchOpen ? "open" : ""}`}>
+          <div ref={searchWrapRef} className={`global-search ${p.searchOpen ? "open" : ""}`}>
             <Icon name="search" size={16} />
             <input
+              ref={searchInputRef}
               role="combobox"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => p.setSearchOpen(true)}
+              onFocus={() => {
+                if (!suppressSearchFocusRef.current) p.setSearchOpen(true);
+              }}
               onClick={() => p.setSearchOpen(true)}
-              placeholder="Search analytics, services, actions..."
+              placeholder="Search pages & actions..."
               aria-label="Search analytics, services, and actions"
               aria-expanded={p.searchOpen}
+              aria-haspopup="listbox"
               aria-controls="global-search-results"
             />
             <kbd>⌘ K</kbd>
@@ -838,12 +961,36 @@ function Professional(p: ProfessionalProps) {
           <div className="sync-status">
             <i /> {live.liveCount} live
           </div>
-          <div className="top-menu-wrap">
+          <button
+            type="button"
+            className={`icon-button panel-toggle ${sidebarExpanded ? "panel-active" : ""}`}
+            onClick={toggleSidebar}
+            aria-label="Toggle Left Sidebar"
+            aria-expanded={sidebarExpanded}
+            aria-controls="pro-sidebar-nav"
+            title="Toggle Left Sidebar"
+          >
+            <Icon name="panelLeft" size={16} />
+          </button>
+          <button
+            type="button"
+            className={`icon-button panel-toggle ${intelExpanded ? "panel-active" : ""}`}
+            onClick={toggleIntel}
+            aria-label="Toggle Signal Center"
+            aria-expanded={intelExpanded}
+            aria-controls="signal-center-panel"
+            title="Toggle Signal Center"
+          >
+            <Icon name="panelRight" size={16} />
+          </button>
+          <div ref={notifWrapRef} className="top-menu-wrap">
             <DisclosureButton
+              ref={notifBtnRef}
               className={`icon-button ${unread ? "has-dot" : ""}`}
               label="Notifications"
               expanded={p.notificationOpen}
               controlsId="notification-menu"
+              hasPopup="true"
               onClick={() => {
                 p.setNotificationOpen(!p.notificationOpen);
                 p.setProfileOpen(false);
@@ -858,15 +1005,18 @@ function Professional(p: ProfessionalProps) {
                   if (newest) setSeenAt(newest);
                 }}
                 openModal={p.openModal}
+                close={() => p.setNotificationOpen(false)}
               />
             )}
           </div>
-          <div className="top-menu-wrap">
+          <div ref={profileWrapRef} className="top-menu-wrap">
             <DisclosureButton
+              ref={profileBtnRef}
               className="avatar small"
               label="Account and connection menu"
               expanded={p.profileOpen}
               controlsId="profile-menu"
+              hasPopup="true"
               onClick={() => {
                 p.setProfileOpen(!p.profileOpen);
                 p.setNotificationOpen(false);
@@ -885,15 +1035,27 @@ function Professional(p: ProfessionalProps) {
         </div>
       </header>
 
-      <aside className="pro-sidebar">
+      {hasOpenDrawer && (
+        <div className="drawer-backdrop" onClick={closeDrawers} aria-hidden="true" />
+      )}
+
+      <aside className={`pro-sidebar ${isMobileNav && sidebarDrawerOpen ? "drawer-open" : ""}`}>
         <DisclosureButton
           className="collapse-button"
-          label={p.sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-          expanded={p.sidebarOpen}
+          label={
+            isMobileNav
+              ? sidebarDrawerOpen
+                ? "Close sidebar"
+                : "Open sidebar"
+              : p.sidebarOpen
+                ? "Collapse sidebar"
+                : "Expand sidebar"
+          }
+          expanded={sidebarExpanded}
           controlsId="pro-sidebar-nav"
-          onClick={() => p.setSidebarOpen(!p.sidebarOpen)}
+          onClick={toggleSidebar}
         >
-          ‹
+          {isMobileNav ? "×" : "‹"}
         </DisclosureButton>
         <nav id="pro-sidebar-nav">
           <span className="nav-label">COMMAND CENTER</span>
@@ -915,7 +1077,10 @@ function Professional(p: ProfessionalProps) {
           })}
           <span className="nav-label lower">SYSTEM</span>
           <button
-            onClick={() => p.setView("connections")}
+            onClick={() => {
+              p.setView("connections");
+              setSidebarDrawerOpen(false);
+            }}
             className={p.view === "connections" ? "active" : ""}
           >
             <Icon name="plug" />
@@ -923,14 +1088,20 @@ function Professional(p: ProfessionalProps) {
             <b>+</b>
           </button>
           <button
-            onClick={() => p.setView("privacy")}
+            onClick={() => {
+              p.setView("privacy");
+              setSidebarDrawerOpen(false);
+            }}
             className={p.view === "privacy" ? "active" : ""}
           >
             <Icon name="shield" />
             <span>Privacy & Permissions</span>
           </button>
           <button
-            onClick={() => p.setView("settings")}
+            onClick={() => {
+              p.setView("settings");
+              setSidebarDrawerOpen(false);
+            }}
             className={p.view === "settings" ? "active" : ""}
           >
             <Icon name="gear" />
@@ -996,15 +1167,23 @@ function Professional(p: ProfessionalProps) {
         {p.view === "settings" && <Settings notify={p.notify} />}
       </main>
 
-      <aside className="intel-panel">
+      <aside className={`intel-panel ${isCompactIntel && intelDrawerOpen ? "drawer-open" : ""}`}>
         <DisclosureButton
           className="intel-toggle"
-          label={p.intelOpen ? "Collapse Signal Center" : "Expand Signal Center"}
-          expanded={p.intelOpen}
+          label={
+            isCompactIntel
+              ? intelDrawerOpen
+                ? "Close Signal Center"
+                : "Open Signal Center"
+              : p.intelOpen
+                ? "Collapse Signal Center"
+                : "Expand Signal Center"
+          }
+          expanded={intelExpanded}
           controlsId="signal-center-panel"
-          onClick={() => p.setIntelOpen(!p.intelOpen)}
+          onClick={toggleIntel}
         >
-          {p.intelOpen ? "›" : "‹"}
+          {isCompactIntel ? "×" : p.intelOpen ? "›" : "‹"}
         </DisclosureButton>
         <div id="signal-center-panel" className="intel-content">
           <div className="panel-heading">
@@ -1067,19 +1246,6 @@ function Professional(p: ProfessionalProps) {
               </p>
             )}
           </section>
-          <section className="intel-section">
-            <div className="section-title">
-              <span>OPPORTUNITIES</span>
-              <b>0</b>
-            </div>
-            <p className="real-note">
-              None. PCMCP does not suggest opportunities from your data yet, and nothing is made up.
-            </p>
-          </section>
-          <section className="upcoming-goal">
-            <span>UPCOMING GOAL</span>
-            <p className="real-note">No goals set. Goal setting is not available yet.</p>
-          </section>
           <p className="safe-note">
             <Icon name="shield" size={14} /> Recommendations never execute without your permission.
           </p>
@@ -1117,16 +1283,19 @@ function Overview({
     "performance",
     "resources",
     "growth",
-    "goals",
   ]);
+  const activeWidgets = widgetOrder.filter((id) => id !== "goals");
   const diskUsed = sampleOf(live, "system", "disk.used_percent");
   const notes = live.status === "paired" ? live.notifications.length : 0;
+  const stored = live.privacy?.local_data?.stored_samples;
+  const rep = live.privacy?.reporting;
   const summaries: [string, string, string, string, string][] = [
-    ["Overall health", "—", "no score defined", "EMPTY", "#94f66e"],
     [
       "Active connections",
       String(live.liveCount),
-      `of ${ALL_TERRITORIES().length} pages reading`,
+      live.status === "paired"
+        ? `${live.connections.length} set up · of ${ALL_TERRITORIES().length} pages`
+        : `of ${ALL_TERRITORIES().length} pages reading`,
       live.liveCount ? "LIVE" : "EMPTY",
       "#55d9ff",
     ],
@@ -1138,9 +1307,36 @@ function Overview({
       diskUsed ? "LIVE" : "EMPTY",
       "#c487ff",
     ],
-    ["Time saved", "—", "not measured", "EMPTY", "#94f66e"],
-    ["Goals achieved", "—", "no goals set", "EMPTY", "#ffe46b"],
   ];
+  if (live.status === "paired") {
+    if (stored != null)
+      summaries.push(["Values stored", String(stored), "kept on this computer", "LIVE", "#94f66e"]);
+    summaries.push([
+      "Changes recorded",
+      String(live.changes.length),
+      live.changes.length ? `latest ${ago(live.changes[0]?.observed_at)}` : "none yet",
+      "LIVE",
+      "#94f66e",
+    ]);
+    if (rep) {
+      summaries.push([
+        "Days of use counted",
+        String((rep.sent_day_count || 0) + (rep.unsent_days || 0)),
+        rep.destination_configured
+          ? `${rep.sent_day_count || 0} day(s) reported`
+          : "kept locally; nothing sent",
+        "LIVE",
+        "#94f66e",
+      ]);
+      summaries.push([
+        "First report",
+        String(rep.first_report || "not yet"),
+        "first observed open",
+        "LIVE",
+        "#94f66e",
+      ]);
+    }
+  }
   const visible = (id: string) => !hiddenWidgets.includes(id);
   const report = () =>
     openModal({
@@ -1183,7 +1379,7 @@ function Overview({
       {live.liveCount === 0 && (
         <StartHere go={(v) => window.dispatchEvent(new CustomEvent("pcmcp-go", { detail: v }))} />
       )}
-      <div className="summary-grid">
+      <div className="summary-grid" data-live-overview={live.status === "paired" ? "" : undefined}>
         {summaries.map(([label, value, unit, trend, color]) => (
           <article className="summary-card" key={label}>
             <div className="summary-top">
@@ -1197,7 +1393,6 @@ function Overview({
           </article>
         ))}
       </div>
-      <LiveOverviewStrip />
       <AllNumbers range={range} />
       <div className="workspace-heading">
         <div>
@@ -1239,7 +1434,7 @@ function Overview({
       <div
         className={`analytics-grid ${expandedWidget ? "has-expanded" : ""} ${layout === "dense" ? "dense-grid" : ""} ${customizing ? "customizing" : ""}`}
       >
-        {widgetOrder.map(
+        {activeWidgets.map(
           (id) =>
             visible(id) && (
               <ChartWidget
@@ -1250,24 +1445,20 @@ function Overview({
                     ? "Ecosystem performance"
                     : id === "resources"
                       ? "Resource consumption"
-                      : id === "growth"
-                        ? "Growth & engagement"
-                        : "Goal progress"
+                      : "Growth & engagement"
                 }
                 meta={
                   id === "performance"
                     ? "Stored history from your first live source"
                     : id === "resources"
                       ? "This computer, from System Health"
-                      : id === "growth"
-                        ? "YouTube and GitHub, latest reads"
-                        : "No goals set"
+                      : "YouTube and GitHub, latest reads"
                 }
                 expanded={expandedWidget === id}
                 customizing={customizing}
                 onMove={() => {
-                  const index = widgetOrder.indexOf(id);
-                  const next = [...widgetOrder];
+                  const index = activeWidgets.indexOf(id);
+                  const next = [...activeWidgets];
                   next.splice(index, 1);
                   next.splice((index + 1) % next.length, 0, id);
                   setWidgetOrder(next);
@@ -1279,10 +1470,8 @@ function Overview({
                   <PerformanceChart range={range} />
                 ) : id === "resources" ? (
                   <ResourceChart />
-                ) : id === "growth" ? (
-                  <GrowthChart />
                 ) : (
-                  <GoalBars />
+                  <GrowthChart />
                 )}
               </ChartWidget>
             ),
@@ -1933,6 +2122,7 @@ function ConnectionManager({
                 name={t.proName}
                 openModal={openModal}
                 notify={notify}
+                showBlurb={false}
               />
             </article>
           );
@@ -1979,7 +2169,6 @@ function CustomDashboards({ notify }: { notify: (s: string) => void }) {
     ["health", "System health"],
     ["resources", "Resource consumption"],
     ["growth", "Growth & engagement"],
-    ["goals", "Goal progress"],
     ["activity", "Activity evidence"],
     ["business", "Business analytics"],
     ...liveOpts,
@@ -2140,46 +2329,46 @@ function CustomDashboards({ notify }: { notify: (s: string) => void }) {
                 ))}
               </div>
               <div className="custom-dashboard-preview">
-                {draft.widgets.map((id, index) => (
-                  <article key={id}>
-                    <span>
-                      {id.startsWith("live_")
-                        ? "LIVE · YOUR PCMCP"
-                        : widgetValue(id)
-                          ? "LIVE"
-                          : "EMPTY"}{" "}
-                      · WIDGET {String(index + 1).padStart(2, "0")}
-                    </span>
-                    <h3>{widgetOptions.find((w) => w[0] === id)?.[1]}</h3>
-                    {id.startsWith("live_") ? (
-                      <>
-                        <strong>{liveValue(id)}</strong>
-                        <small style={{ opacity: 0.7 }}>real value, no trend line yet</small>
-                      </>
-                    ) : (
-                      (() => {
-                        const v = widgetValue(id);
-                        return v ? (
-                          <>
-                            <strong>{v}</strong>
-                            <small style={{ opacity: 0.7 }}>LIVE · latest read</small>
-                          </>
-                        ) : (
-                          <>
-                            <strong>—</strong>
-                            <small style={{ opacity: 0.7 }}>
-                              {id === "goals"
-                                ? "No goals set. Goal setting is not available yet."
-                                : id === "business"
+                {draft.widgets
+                  .filter((id) => widgetOptions.some((w) => w[0] === id))
+                  .map((id, index) => (
+                    <article key={id}>
+                      <span>
+                        {id.startsWith("live_")
+                          ? "LIVE · YOUR PCMCP"
+                          : widgetValue(id)
+                            ? "LIVE"
+                            : "EMPTY"}{" "}
+                        · WIDGET {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <h3>{widgetOptions.find((w) => w[0] === id)?.[1]}</h3>
+                      {id.startsWith("live_") ? (
+                        <div className="preview-metric">
+                          <strong>{liveValue(id)}</strong>
+                          <small>real value, no trend line yet</small>
+                        </div>
+                      ) : (
+                        (() => {
+                          const v = widgetValue(id);
+                          return v ? (
+                            <div className="preview-metric">
+                              <strong>{v}</strong>
+                              <small>LIVE · latest read</small>
+                            </div>
+                          ) : (
+                            <div className="preview-metric">
+                              <strong>—</strong>
+                              <small>
+                                {id === "business"
                                   ? "No real connector for business analytics yet."
                                   : "EMPTY · connect a source to fill this"}
-                            </small>
-                          </>
-                        );
-                      })()
-                    )}
-                  </article>
-                ))}
+                              </small>
+                            </div>
+                          );
+                        })()
+                      )}
+                    </article>
+                  ))}
               </div>
             </>
           ) : (
@@ -2242,7 +2431,6 @@ function PrivacyDashboard({
         </div>
         <span>PROTECTED</span>
       </div>
-      <LivePrivacy />
       <div className="privacy-grid">
         <PrivacyCard
           title="Locally collected data"
@@ -2321,6 +2509,7 @@ function PrivacyDashboard({
           enabled={!!(L.privacy?.reporting?.active && L.privacy.reporting.destination_configured)}
         />
       </div>
+      <LivePrivacy />
       <section className="permission-table">
         <header>
           <div>
@@ -2362,7 +2551,7 @@ function PrivacyDashboard({
             </div>
           ))
         ) : (
-          <div>
+          <div className="permission-empty">
             <b>No connections yet</b>
             <small>Add a connection to see its access here.</small>
           </div>
@@ -2419,7 +2608,7 @@ function PrivacyCard({
 function Settings({ notify }: { notify: (s: string) => void }) {
   const [upd, setUpd] = usePersistentState<boolean>("pcmcp-update-check", true);
   const [critical, setCritical] = usePref(P.critical, true),
-    [weekly, setWeekly] = usePref(P.weekly, true);
+    [weekly, setWeekly] = usePref(P.weekly, false);
   const [animation, setAnimation] = usePref(P.anim, true),
     [sound, setSound] = usePref(P.sound, false),
     [humor, setHumor] = usePref(P.humor, true);
@@ -2478,7 +2667,7 @@ function Settings({ notify }: { notify: (s: string) => void }) {
         />
         <SettingRow
           title="Weekly report"
-          detail={`Every 7 days while PCMCP is open, a report of your real readings is saved to Documents/PCMCP Reports on this computer. Nothing is emailed. Last saved: ${last ? new Date(last).toLocaleDateString() : "never"}.`}
+          detail={`Off by default. When turned on, every 7 days while PCMCP is open, a report of your real readings is saved to Documents/PCMCP Reports on this computer. Nothing is emailed. Last saved: ${last ? new Date(last).toLocaleDateString() : "never"}.`}
           value={weekly}
           setValue={setWeekly}
         />
@@ -2948,41 +3137,99 @@ function GamePage({
 }
 
 function Modal({ modal, close }: { modal: NonNullable<ModalState>; close: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!dialog.open && typeof dialog.showModal === "function") {
+      dialog.showModal();
+    }
+    const onCancel = (e: Event) => {
+      e.preventDefault();
+      closeRef.current();
+    };
+    const onClose = () => {
+      closeRef.current();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (!focusable.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    dialog.addEventListener("cancel", onCancel);
+    dialog.addEventListener("close", onClose);
+    dialog.addEventListener("keydown", onKeyDown);
+    return () => {
+      dialog.removeEventListener("cancel", onCancel);
+      dialog.removeEventListener("close", onClose);
+      dialog.removeEventListener("keydown", onKeyDown);
+      if (dialog.open) dialog.close();
+      if (trigger && trigger.isConnected) trigger.focus();
+    };
+  }, []);
+
+  const onMouseDown = (e: React.MouseEvent<HTMLDialogElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const inside =
+      e.clientX >= rect.left &&
+      e.clientX <= rect.right &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom;
+    if (!inside) close();
+  };
+
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
+    <dialog
+      ref={dialogRef}
+      className={`app-modal ${modal.wide ? "wide" : ""}`}
+      aria-label={modal.title}
+      onMouseDown={onMouseDown}
     >
-      <section
-        className={`app-modal ${modal.wide ? "wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={modal.title}
-      >
-        <header>
-          <div>
-            <span>{modal.eyebrow || "PCMCP · DEMONSTRATION"}</span>
-            <h2>{modal.title}</h2>
-          </div>
-          <button onClick={close} aria-label="Close dialog">
-            ×
-          </button>
-        </header>
-        <div className="modal-content">{modal.content}</div>
-        <footer>
-          <span>
-            <Icon name="shield" size={13} />{" "}
-            {modal.live
+      <header>
+        <div>
+          <span>{modal.eyebrow || "PCMCP"}</span>
+          <h2>{modal.title}</h2>
+        </div>
+        <button type="button" onClick={close} aria-label="Close dialog">
+          ×
+        </button>
+      </header>
+      <div className="modal-content">{modal.content}</div>
+      <footer>
+        <span>
+          <Icon name="shield" size={13} />{" "}
+          {modal.simulated
+            ? "Simulated demo data — not real verified analytics"
+            : modal.live
               ? "Live data from your own PCMCP. It stays on this computer."
-              : "Simulated demo data — not real verified analytics"}
-          </span>
-          <button onClick={close}>CLOSE</button>
-        </footer>
-      </section>
-    </div>
+              : "Local PCMCP controls. Nothing leaves this computer."}
+        </span>
+        <button type="button" onClick={close}>
+          CLOSE
+        </button>
+      </footer>
+    </dialog>
   );
 }
 
@@ -3084,10 +3331,12 @@ function NotificationMenu({
   unread,
   markRead,
   openModal,
+  close,
 }: {
   unread: number;
   markRead: () => void;
   openModal: (m: ModalState) => void;
+  close: () => void;
 }) {
   const live = useLive();
   const notes = live.status === "paired" ? live.notifications : [];
@@ -3098,26 +3347,48 @@ function NotificationMenu({
         <span>{unread} unread</span>
       </header>
       {notes.length ? (
-        <div style={{ padding: "12px 14px", display: "grid", gap: 10 }}>
-          {notes.map((n: any) => (
-            <div key={n.id}>
+        notes.map((n: any) => (
+          <button
+            type="button"
+            key={n.id}
+            onClick={() => {
+              openModal({
+                live: true,
+                eyebrow: "ALERT · LIVE FROM YOUR PCMCP",
+                title: n.title,
+                content: (
+                  <EvidenceDetail
+                    source="Your PCMCP watch rules"
+                    metric={n.title}
+                    value={ago(n.at)}
+                    recommendation={String(n.detail || "")}
+                  />
+                ),
+              });
+              close();
+            }}
+          >
+            <i className={n.severity === "critical" ? "critical" : ""} aria-hidden="true" />
+            <div>
               <b>{n.title}</b>
-              <small style={{ display: "block", opacity: 0.75, marginTop: 2 }}>{n.detail}</small>
-              <small style={{ opacity: 0.6 }}>{ago(n.at)} · LIVE</small>
+              {n.detail && <small>{n.detail}</small>}
+              <small>{ago(n.at)} · LIVE</small>
             </div>
-          ))}
-        </div>
+          </button>
+        ))
       ) : (
-        <div style={{ padding: "12px 14px" }}>
+        <div className="notification-empty">
           <b>No notifications right now</b>
-          <small style={{ display: "block", opacity: 0.75, marginTop: 4 }}>
+          <small>
             When a watch rule fires or a connection can't be read, it is listed here. Nothing is
             simulated in this menu.
           </small>
         </div>
       )}
       <footer>
-        <button onClick={markRead}>Mark all read</button>
+        <button type="button" onClick={markRead}>
+          Mark all read
+        </button>
       </footer>
     </div>
   );
@@ -3188,13 +3459,12 @@ function WidgetLibrary({ hidden, add }: { hidden: string[]; add: (id: string) =>
     performance: "Ecosystem performance",
     resources: "Resource consumption",
     growth: "Growth & engagement",
-    goals: "Goal progress",
   };
   return (
     <div className="widget-library">
       {Object.entries(labels).map(([id, label]) => (
         <button key={id} disabled={!hidden.includes(id)} onClick={() => add(id)}>
-          <Icon name={id === "goals" ? "target" : "chart"} />
+          <Icon name="chart" />
           <div>
             <b>{label}</b>
             <span>{hidden.includes(id) ? "Available to add" : "Already on dashboard"}</span>

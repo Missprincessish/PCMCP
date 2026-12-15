@@ -85,6 +85,14 @@ export function QuestCard({
   accepted: boolean;
   onAccept: (id: string) => void;
 }) {
+  const streams: any[] = Array.isArray(q.streams) ? q.streams : [];
+  const sortedStreams =
+    streams.length > 1
+      ? [...streams].sort((a, b) => Number(!!b.alerting) - Number(!!a.alerting))
+      : streams;
+  const maxVisibleStreams = 3;
+  const visibleStreams = sortedStreams.slice(0, maxVisibleStreams);
+  const hiddenStreamCount = Math.max(0, (q.stream_count ?? streams.length) - visibleStreams.length);
   return (
     <article className="quest-card" key={q.id}>
       <div className="quest-main">
@@ -104,16 +112,27 @@ export function QuestCard({
             {q.observed_at && <small>read {ago(q.observed_at)}</small>}
           </div>
         ) : (
-          <div className="qc-reading">
+          <div className="qc-reading qc-reading-multi">
             <span>{q.stream_count} STREAMS</span>
-            <b>
-              {(q.streams || [])
-                .map(
-                  (s: any) =>
-                    `${s.connection} / ${s.entity}: ${s.current == null ? "unavailable" : s.current}${s.alerting ? " (alerting)" : ""}`,
-                )
-                .join(" · ")}
-            </b>
+            <ul className="qc-stream-list">
+              {visibleStreams.map((s: any, idx: number) => (
+                <li
+                  key={`${s.connection}-${s.entity}-${idx}`}
+                  title={`${s.connection} / ${s.entity}: ${s.current == null ? "unavailable" : s.current}${s.alerting ? " (alerting)" : ""}`}
+                >
+                  <b>
+                    {s.connection} / {s.entity}:
+                  </b>{" "}
+                  {s.current == null ? "unavailable" : s.current}
+                  {s.alerting ? " (alerting)" : ""}
+                </li>
+              ))}
+            </ul>
+            {hiddenStreamCount > 0 && (
+              <small className="qc-stream-more">
+                +{hiddenStreamCount} more stream{hiddenStreamCount === 1 ? "" : "s"}
+              </small>
+            )}
           </div>
         )}
         <div className="qc-status">{QUEST_STATUS[q.status] || q.status}</div>
@@ -271,6 +290,7 @@ export function RealBossBattles({ openModal }: { openModal: (m: any) => void }) 
                 <button
                   onClick={() =>
                     openModal({
+                      live: true,
                       eyebrow: "BOSS · REAL DATA",
                       title: b.name,
                       content: (
@@ -387,7 +407,7 @@ export function RealGameFeed({
   return (
     <div className={`game-feed ${paused ? "paused" : ""}`}>
       <span className="feed-label">REALM FEED · REAL</span>
-      <div className="feed-track" style={{ paddingLeft: 205 }}>
+      <div className="feed-track">
         {events.length ? (
           events.map((n: any, i: number) => (
             <span key={i}>

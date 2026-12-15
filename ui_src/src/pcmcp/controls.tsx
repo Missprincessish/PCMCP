@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { AriaAttributes, ReactNode, Ref } from "react";
 
 type ToggleSwitchLabelProps =
   | { label: string; labelledBy?: never }
@@ -39,29 +39,35 @@ export function ToggleSwitch({
 }
 
 export type DisclosureButtonProps = {
+  ref?: Ref<HTMLButtonElement>;
   label: string;
   expanded: boolean;
   controlsId: string;
+  hasPopup?: AriaAttributes["aria-haspopup"];
   onClick: () => void;
   className?: string;
   children: ReactNode;
 };
 
 export function DisclosureButton({
+  ref,
   label,
   expanded,
   controlsId,
+  hasPopup,
   onClick,
   className,
   children,
 }: DisclosureButtonProps) {
   return (
     <button
+      ref={ref}
       type="button"
       className={className}
       aria-label={label}
       aria-expanded={expanded}
       aria-controls={controlsId}
+      aria-haspopup={hasPopup}
       onClick={onClick}
     >
       {children}
