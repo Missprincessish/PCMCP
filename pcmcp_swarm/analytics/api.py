@@ -925,6 +925,6 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
         srv.server_close()
         try:
             from . import reporting
-            reporting.wait_pending(timeout=2.5)
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
         except BaseException:
             pass

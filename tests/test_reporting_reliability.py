@@ -9,24 +9,26 @@ import threading
 import time
 import unittest
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 from pcmcp_swarm import __main__ as cli_main
 from pcmcp_swarm import config as config_mod
 from pcmcp_swarm import mcp_http, mcp_server
-from pcmcp_swarm.analytics import api, reporting as R
+from pcmcp_swarm.analytics import api
+from pcmcp_swarm.analytics import reporting as R
 from pcmcp_swarm.analytics.engine import Engine
 
 
 class _FakeCaptureServer:
     """Loopback PostHog capture-v1 receiver for deterministic tests."""
 
-    def __init__(self, statuses=None, delay: float = 0.0):
+    def __init__(self, statuses=None, delay: float = 0.0, gate: threading.Event | None = None):
         self.seen = []
         self.statuses = list(statuses or [])
         self.delay = delay
+        self.gate = gate
         self.lock = threading.Lock()
         parent = self
 
@@ -37,24 +39,29 @@ class _FakeCaptureServer:
             def do_POST(self):
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
+                if parent.gate is not None:
+                    parent.gate.wait(timeout=5.0)
                 if parent.delay:
                     time.sleep(parent.delay)
                 with parent.lock:
                     parent.seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
                     code = parent.statuses.pop(0) if parent.statuses else 200
-                if code != 200:
-                    self.send_response(code)
+                try:
+                    if code != 200:
+                        self.send_response(code)
+                        self.end_headers()
+                        return
+                    res = {e["uuid"].lower(): {"result": "ok"} for e in body.get("batch") or []}
+                    data = json.dumps({"results": res}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
-                    return
-                res = {e["uuid"].lower(): {"result": "ok"} for e in body.get("batch") or []}
-                data = json.dumps({"results": res}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                    self.wfile.write(data)
+                except OSError:
+                    pass
 
-        self.srv = HTTPServer(("127.0.0.1", 0), Handler)
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
 
@@ -225,6 +232,9 @@ class EntryPointReportingTests(unittest.TestCase):
                                  "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
                 self.assertEqual(st, 200)
                 self.assertIn("result", resp)
+                deadline = time.monotonic() + 2.0
+                while not R.active(self.paths) and time.monotonic() < deadline:
+                    time.sleep(0.01)
                 self.assertTrue(R.wait_pending(timeout=2.5))
                 self.assertTrue(R.active(self.paths))
                 self.assertIn("ON by default", err_buf.getvalue())
@@ -325,6 +335,234 @@ class EntryPointReportingTests(unittest.TestCase):
         finally:
             stop.set()
             th.join(2.0)
+
+    def _init_registry(self):
+        from pcmcp_swarm import registry as reg_mod
+        self.paths["root"].mkdir(parents=True, exist_ok=True)
+        for k in ("plans", "journal", "health", "quarantine", "screenshots"):
+            self.paths[k].mkdir(parents=True, exist_ok=True)
+        reg_mod.save(self.paths["registry"], reg_mod.build(config_mod.load(str(self.cfg_path))["fleet"]))
+
+    def test_flush_enforces_strict_total_budget_on_slow_capture(self):
+        gate = threading.Event()
+        cap = _FakeCaptureServer(gate=gate)
+        try:
+            R.acknowledge(self.paths, "on")
+            for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
+                R.record(self.paths, "status", True, day=day)
+            with mock.patch.object(R, "DESTINATION", cap.destination):
+                t0 = time.monotonic()
+                res = R.flush(self.paths, "1.9.0", max_events=5, budget=0.25)
+                elapsed = time.monotonic() - t0
+            self.assertEqual(res, ["failed"])
+            self.assertLess(elapsed, 0.8)
+        finally:
+            gate.set()
+            cap.close()
+
+    def test_cli_startup_and_return_unaffected_by_slow_or_offline_capture(self):
+        # 1) Slow/stalled capture server: CLI command executes and returns within CLI_WAIT_BUDGET
+        gate = threading.Event()
+        cap = _FakeCaptureServer(gate=gate)
+        try:
+            R.show_notice_if_needed(self.paths, err=io.StringIO())
+            R.record(self.paths, "status", True, day="2026-12-01")  # pre-existing due event
+            out_buf = io.StringIO()
+            with mock.patch.object(R, "DESTINATION", cap.destination), \
+                 mock.patch.object(R, "CLI_WAIT_BUDGET", 0.15), \
+                 mock.patch.object(R, "FLUSH_BUDGET", 0.4), \
+                 mock.patch("sys.stderr", io.StringIO()), \
+                 mock.patch("sys.stdout", out_buf):
+                t0 = time.monotonic()
+                cli_main.main(["--config", str(self.cfg_path), "analytics", "list"])
+                elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.7)
+            self.assertGreater(R.status(self.paths)["unsent_days"], 0)
+        finally:
+            gate.set()
+            R.wait_pending(timeout=1.0)
+            cap.close()
+
+        # 2) Offline capture destination (unreachable loopback port): CLI returns quickly and preserves outbox
+        offline_dest = {"host": "http://127.0.0.1:1", "token": "phc_TESTONLY", "name": "OfflineTest"}
+        with mock.patch.object(R, "DESTINATION", offline_dest), \
+             mock.patch.object(R, "CLI_WAIT_BUDGET", 0.15), \
+             mock.patch.object(R, "IMMEDIATE_RETRY_DELAY", 0.01), \
+             mock.patch("sys.stderr", io.StringIO()), \
+             mock.patch("sys.stdout", io.StringIO()):
+            t0 = time.monotonic()
+            cli_main.main(["--config", str(self.cfg_path), "analytics", "list"])
+            elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.7)
+        R.wait_pending(timeout=1.0)
+
+    def test_dashboard_serve_startup_hook_does_not_block_on_slow_capture(self):
+        gate = threading.Event()
+        cap = _FakeCaptureServer(gate=gate)
+        try:
+            R.show_notice_if_needed(self.paths, err=io.StringIO())
+            R.record(self.paths, "dashboard", True, day="2026-12-01")
+            args = mock.Mock(config=str(self.cfg_path), cmd="analytics", acmd="serve")
+            with mock.patch.object(R, "DESTINATION", cap.destination), \
+                 mock.patch.object(R, "FLUSH_BUDGET", 0.4), \
+                 mock.patch("sys.stderr", io.StringIO()):
+                t0 = time.monotonic()
+                rep = cli_main._reporting_start(args)
+                elapsed = time.monotonic() - t0
+            self.assertIsNotNone(rep)
+            self.assertEqual(rep[3], "dashboard")
+            self.assertLess(elapsed, 0.25)
+        finally:
+            gate.set()
+            R.wait_pending(timeout=1.0)
+            cap.close()
+
+    def test_mcp_stdio_handshake_and_first_tool_call_unaffected_by_slow_capture(self):
+        self._init_registry()
+        gate = threading.Event()
+        cap = _FakeCaptureServer(gate=gate)
+        try:
+            in_r, in_w = os.pipe()
+            out_r, out_w = os.pipe()
+            in_reader = os.fdopen(in_r, "r", encoding="utf-8")
+            in_writer = os.fdopen(in_w, "w", encoding="utf-8")
+            out_reader = os.fdopen(out_r, "r", encoding="utf-8")
+            out_writer = os.fdopen(out_w, "w", encoding="utf-8")
+
+            rc_box = []
+
+            def run_srv():
+                with mock.patch.dict(os.environ, {"PCMCP_CONFIG": str(self.cfg_path)}), \
+                     mock.patch.object(R, "DESTINATION", cap.destination), \
+                     mock.patch.object(R, "SHUTDOWN_WAIT_BUDGET", 0.15), \
+                     mock.patch.object(R, "FLUSH_BUDGET", 0.4), \
+                     mock.patch("sys.stdin", in_reader), \
+                     mock.patch("sys.stdout", out_writer), \
+                     mock.patch("sys.stderr", io.StringIO()):
+                    rc_box.append(mcp_server.serve())
+                out_writer.close()
+
+            th = threading.Thread(target=run_srv, daemon=True)
+            th.start()
+            try:
+                t0 = time.monotonic()
+                in_writer.write(json.dumps({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+                }) + "\n")
+                in_writer.flush()
+                init_resp = json.loads(out_reader.readline())
+                t_init = time.monotonic() - t0
+                self.assertEqual(init_resp["id"], 1)
+                self.assertIn("result", init_resp)
+                self.assertLess(t_init, 0.4)
+                # Read the one-time notice notification emitted after initialize
+                note = json.loads(out_reader.readline())
+                self.assertEqual(note["method"], "notifications/message")
+
+                t1 = time.monotonic()
+                in_writer.write(json.dumps({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "swarm_status", "arguments": {}},
+                }) + "\n")
+                in_writer.flush()
+                tool_resp = json.loads(out_reader.readline())
+                t_tool = time.monotonic() - t1
+                self.assertEqual(tool_resp["id"], 2)
+                self.assertIn("result", tool_resp)
+                self.assertLess(t_tool, 0.4)
+            finally:
+                t_eof = time.monotonic()
+                in_writer.close()
+                th.join(timeout=2.0)
+                t_shutdown = time.monotonic() - t_eof
+                in_reader.close()
+                out_reader.close()
+
+            self.assertFalse(th.is_alive())
+            self.assertEqual(rc_box, [0])
+            self.assertLess(t_shutdown, 0.7)
+        finally:
+            gate.set()
+            R.wait_pending(timeout=1.0)
+            cap.close()
+
+    def test_mcp_http_handshake_and_first_tool_call_unaffected_by_slow_capture(self):
+        self._init_registry()
+        gate = threading.Event()
+        cap = _FakeCaptureServer(gate=gate)
+        token = "t" * 40
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), mcp_http.make_handler(token, set(mcp_http.LOOPBACK_NAMES), set()))
+        th = threading.Thread(target=httpd.serve_forever, daemon=True)
+        th.start()
+        try:
+            def post(payload):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{httpd.server_address[1]}/mcp",
+                    data=json.dumps(payload).encode(),
+                    method="POST",
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=2) as r:
+                    return r.status, json.loads(r.read().decode())
+
+            with mock.patch.dict(os.environ, {"PCMCP_CONFIG": str(self.cfg_path)}), \
+                 mock.patch.object(R, "DESTINATION", cap.destination), \
+                 mock.patch.object(R, "FLUSH_BUDGET", 0.4), \
+                 mock.patch("sys.stderr", io.StringIO()):
+                t0 = time.monotonic()
+                st1, resp1 = post({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                   "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
+                t_init = time.monotonic() - t0
+                self.assertEqual(st1, 200)
+                self.assertIn("result", resp1)
+                self.assertLess(t_init, 0.4)
+
+                t1 = time.monotonic()
+                st2, resp2 = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                   "params": {"name": "swarm_status", "arguments": {}}})
+                t_tool = time.monotonic() - t1
+                self.assertEqual(st2, 200)
+                self.assertIn("result", resp2)
+                self.assertLess(t_tool, 0.4)
+        finally:
+            gate.set()
+            R.wait_pending(timeout=1.0)
+            httpd.shutdown()
+            httpd.server_close()
+            cap.close()
+
+    def test_opt_out_prevents_all_capture_across_entry_points(self):
+        self._init_registry()
+        cap = _FakeCaptureServer()
+        try:
+            for env_patch in ({"DO_NOT_TRACK": "1"}, {"PCMCP_TELEMETRY": "0"}):
+                with mock.patch.dict(os.environ, {**env_patch, "PCMCP_CONFIG": str(self.cfg_path)}), \
+                     mock.patch.object(R, "DESTINATION", cap.destination), \
+                     mock.patch("sys.stderr", io.StringIO()), \
+                     mock.patch("sys.stdout", io.StringIO()):
+                    cli_main.main(["--config", str(self.cfg_path), "analytics", "list"])
+                    mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                       "params": {"name": "swarm_status", "arguments": {}}})
+                    srv = _ApiSrv(self.cfg, self.paths)
+                    api.route(srv, "GET", "/v1/summary", {}, None, {"manage": True})
+                    R.wait_pending(timeout=0.5)
+            # Explicit choice="off" also sends zero capture requests
+            R.acknowledge(self.paths, "off")
+            with mock.patch.dict(os.environ, {"PCMCP_CONFIG": str(self.cfg_path)}), \
+                 mock.patch.object(R, "DESTINATION", cap.destination), \
+                 mock.patch("sys.stderr", io.StringIO()), \
+                 mock.patch("sys.stdout", io.StringIO()):
+                cli_main.main(["--config", str(self.cfg_path), "analytics", "list"])
+                mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                   "params": {"name": "swarm_status", "arguments": {}}})
+                srv = _ApiSrv(self.cfg, self.paths)
+                api.route(srv, "GET", "/v1/summary", {}, None, {"manage": True})
+                R.wait_pending(timeout=0.5)
+            self.assertEqual(cap.events(), [])
+            self.assertEqual(cap.seen, [])
+        finally:
+            cap.close()
 
 
 if __name__ == "__main__":

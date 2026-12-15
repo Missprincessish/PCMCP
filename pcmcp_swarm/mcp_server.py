@@ -519,7 +519,7 @@ def serve() -> int:
     finally:
         try:
             from .analytics import reporting
-            reporting.wait_pending(timeout=2.5)
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
         except BaseException:
             pass
     return 0
