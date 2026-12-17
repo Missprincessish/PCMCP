@@ -26,6 +26,9 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      - name: Verify committed UI bundle matches ui_src build
+        run: python3 scripts/install_ui.py --check --no-build
+
       - name: Install Playwright Chromium and axe-core
         run: |
           mkdir -p /tmp/a11y-runner
