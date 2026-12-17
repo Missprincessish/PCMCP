@@ -1,11 +1,11 @@
 # Dashboard UI source (maintainable)
 
 This folder is the readable source of the shipped dashboard bundle (`pcmcp_swarm/analytics/ui/assets/index-<hash>.js`).
-Current bundle: index-oa0uTS6-.js (356.55 kB, PCMCP 1.5.0; macOS app bridge, one-click update, real data connectors
-across Overview, AI Agents, Advertising, and Business pages, server-rendered weekly reports, and live settings).
+Current bundle: index-roXsSieX.js (361.78 kB, PCMCP 1.5.2; responsive collapsible shell, accessible dialogs and
+switches, semantic contrast tokens, and dashboard visual/layout/UX fixes on top of 1.5.0).
 Rebuilt byte-exact with the pinned toolchain below. The CSS is rebuilt from the same source with the same pinned
-toolchain (index-ChQYKePI.css, 113.33 kB). Only the referenced CSS ships in ui/assets.
-Previous bundles: index-4xPyBKeH.js / index-CrZOgRJO.css (1.4.1); index-2jlkFmB9.js (314.41 kB, 2026-11-29, increment 11) /
+toolchain (index-BM_pjUbW.css, 131.39 kB). Only the referenced CSS ships in ui/assets.
+Previous bundles: index-oa0uTS6-.js / index-ChQYKePI.css (1.5.0); index-4xPyBKeH.js / index-CrZOgRJO.css (1.4.1); index-2jlkFmB9.js (314.41 kB, 2026-11-29, increment 11) /
 index-B7OgXR_o.css (103.99 kB); index-drlZCxUM.js (301.40 kB, 2026-11-29).
 Base: Angie's Figma Make export "PCMCP Analytics RPG3" plus the PCMCP additions in `src/pcmcp/` and the small marked
 edits in `src/App.tsx` (live-data hook, LIVE/DEMO labels, connection cards, Privacy page reporting card,

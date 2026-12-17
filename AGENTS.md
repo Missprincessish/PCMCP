@@ -15,6 +15,7 @@ Run the exact checks enforced by `.github/workflows/pypi.yml` before tagging or 
 ### 1. Offline tests and selftests (requires Python 3.12+ and Node.js 22+)
 
 ```bash
+export PCMCP_NO_REAL_REPORTS=1
 python3 -m unittest discover -s tests -p "test_*.py"
 python3 -m pcmcp_swarm.selftest
 python3 -m pcmcp_swarm.mcp_http_selftest
@@ -63,8 +64,8 @@ python3 -m venv /tmp/pcmcp-wheel-smoke
 /tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/*.whl
 (
   cd /tmp
-  /tmp/pcmcp-wheel-smoke/bin/pcmcp --help >/dev/null
-  /tmp/pcmcp-wheel-smoke/bin/pcmcp-swarm --help >/dev/null
+  PCMCP_NO_REAL_REPORTS=1 /tmp/pcmcp-wheel-smoke/bin/pcmcp --help >/dev/null
+  PCMCP_NO_REAL_REPORTS=1 /tmp/pcmcp-wheel-smoke/bin/pcmcp-swarm --help >/dev/null
   /tmp/pcmcp-wheel-smoke/bin/python - <<'PY'
 from pathlib import Path
 import pcmcp_swarm

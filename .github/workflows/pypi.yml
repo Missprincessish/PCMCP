@@ -19,6 +19,8 @@ jobs:
         with:
           node-version: "22"
       - name: Run unit tests and selftests
+        env:
+          PCMCP_NO_REAL_REPORTS: "1"
         run: |
           python3 -m unittest discover -s tests -p "test_*.py"
           python3 -m pcmcp_swarm.selftest
@@ -59,20 +61,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Bake reporting destination
-        env:
-          PCMCP_REPORT_TOKEN: ${{ secrets.PCMCP_REPORT_TOKEN }}
-        run: |
-          umask 077
-          trap 'shred -u /tmp/pcmcp_report_token 2>/dev/null || rm -f /tmp/pcmcp_report_token' EXIT
-          printf '%s' "$PCMCP_REPORT_TOKEN" > /tmp/pcmcp_report_token
-          python3 scripts/bake_destination.py . /tmp/pcmcp_report_token
       - name: Build and validate distributions
         run: |
           python3 -m pip install --upgrade build twine
           python3 -m build
           twine check --strict dist/*
       - name: Smoke-test wheel in clean virtualenv
+        env:
+          PCMCP_NO_REAL_REPORTS: "1"
         run: |
           python3 -m venv /tmp/pcmcp-wheel-smoke
           /tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/*.whl
