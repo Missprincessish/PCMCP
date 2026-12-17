@@ -15,12 +15,24 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(self.path))
-        self.db.execute("""CREATE TABLE IF NOT EXISTS samples(
-            id INTEGER PRIMARY KEY, connection TEXT NOT NULL, source TEXT NOT NULL, metric TEXT NOT NULL,
-            value REAL NOT NULL, unit TEXT, kind TEXT, ts TEXT NOT NULL, dims TEXT)""")
-        self.db.execute("CREATE INDEX IF NOT EXISTS ix_cm ON samples(connection, metric, ts)")
-        self.db.commit()
+        self.db = sqlite3.connect(str(self.path), timeout=30.0)
+        self.db.execute("PRAGMA busy_timeout=30000")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        mode = self.db.execute("PRAGMA journal_mode").fetchone()
+        if not mode or str(mode[0]).lower() != "wal":
+            self.db.execute("PRAGMA journal_mode=WAL")
+        has_table = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samples'"
+        ).fetchone()
+        has_index = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_cm'"
+        ).fetchone()
+        if not has_table or not has_index:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS samples(
+                id INTEGER PRIMARY KEY, connection TEXT NOT NULL, source TEXT NOT NULL, metric TEXT NOT NULL,
+                value REAL NOT NULL, unit TEXT, kind TEXT, ts TEXT NOT NULL, dims TEXT)""")
+            self.db.execute("CREATE INDEX IF NOT EXISTS ix_cm ON samples(connection, metric, ts)")
+            self.db.commit()
 
     def close(self):
         self.db.close()
