@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useDismissableOverlay } from './pcmcp/a11y'
-import { LIVE_MAP, MULTI_MAP, ALL_TERRITORIES, NO_CONNECTOR_NOTE, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
+import { LIVE_MAP, MULTI_MAP, ALL_TERRITORIES, NO_CONNECTOR_NOTE, allTerritoryConnections, formatValue, metricLabel, useLive, LiveStatusBar, LiveCardBlock, LiveHistory, LivePrivacy, WatchRules, LiveOverviewStrip, liveBadge, ago } from './pcmcp/live'
+import { statusTag } from './pcmcp/pcmcp-client.js'
 import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
 import { ReportBuilder, AllNumbers } from './pcmcp/report'
 import { SourcesPage } from './pcmcp/sources'
@@ -448,7 +449,7 @@ function Professional(p: ProfessionalProps) {
         <WeeklyReport notify={p.notify} />
         {p.view === 'overview' && (
           p.selectedTerritory
-            ? p.selectedTerritory === 'files' ? <FilesPage notify={p.notify} openModal={p.openModal} /> : MULTI_MAP[p.selectedTerritory] ? <SourcesPage key={p.selectedTerritory} territory={p.selectedTerritory} notify={p.notify} openModal={p.openModal} /> : <ProTerritoryDetail id={p.selectedTerritory} range={p.range} onBack={() => { p.setSelectedTerritory(null); setActiveNav('Overview') }} notify={p.notify} openModal={p.openModal} />
+            ? p.selectedTerritory === 'files' ? <FilesPage notify={p.notify} openModal={p.openModal} /> : MULTI_MAP[p.selectedTerritory] ? <SourcesPage key={p.selectedTerritory} territory={p.selectedTerritory} range={p.range} notify={p.notify} openModal={p.openModal} /> : <ProTerritoryDetail id={p.selectedTerritory} range={p.range} onBack={() => { p.setSelectedTerritory(null); setActiveNav('Overview') }} notify={p.notify} openModal={p.openModal} />
             : <Overview range={p.range} expandedWidget={expandedWidget} setExpandedWidget={setExpandedWidget} hiddenWidgets={hiddenWidgets} setHiddenWidgets={setHiddenWidgets} openModal={p.openModal} notify={p.notify} />
         )}
         {p.view === 'dashboards' && <CustomDashboards notify={p.notify}/>}
@@ -509,7 +510,7 @@ function Overview({ range, expandedWidget, setExpandedWidget, hiddenWidgets, set
       <AllNumbers range={range} />
       <div className="workspace-heading"><div><span>ANALYTICS WORKSPACE</span><small>{range}{customizing?' · Select move or remove on each widget':''}</small></div><div><button className={layout==='dense'?'active-control':''} title="Grid layout" onClick={()=>setLayout(layout==='standard'?'dense':'standard')}><Icon name="grid" size={15} /></button><button onClick={()=>openModal({eyebrow:'WIDGET LIBRARY',title:'Add dashboard widget',content:<WidgetLibrary hidden={hiddenWidgets} add={(id)=>{setHiddenWidgets(hiddenWidgets.filter(x=>x!==id));notify('Widget added to the workspace')}}/>})}>+ Add widget</button></div></div>
       <div className={`analytics-grid ${expandedWidget ? 'has-expanded' : ''} ${layout==='dense'?'dense-grid':''} ${customizing?'customizing':''}`}>
-        {activeWidgets.map(id=>visible(id)&&<ChartWidget key={id} id={id} title={id==='performance'?'Ecosystem performance':id==='resources'?'Resource consumption':'Growth & engagement'} meta={id==='performance'?'Stored history from your first live source':id==='resources'?'This computer, from System Health':'YouTube and GitHub, latest reads'} expanded={expandedWidget===id} customizing={customizing} onMove={()=>{const index=activeWidgets.indexOf(id);const next=[...activeWidgets];next.splice(index,1);next.splice((index+1)%next.length,0,id);setWidgetOrder(next)}} onExpand={()=>setExpandedWidget(expandedWidget===id?null:id)} onRemove={()=>setHiddenWidgets([...hiddenWidgets,id])}>{id==='performance'?<PerformanceChart range={range}/>:id==='resources'?<ResourceChart/>:<GrowthChart/>}</ChartWidget>)}
+        {activeWidgets.map(id=>visible(id)&&<ChartWidget key={id} id={id} title={id==='performance'?'Ecosystem performance':id==='resources'?'Resource consumption':'Growth & engagement'} meta={id==='performance'?'Stored history from your connected sources':id==='resources'?'This computer, from System Health':'YouTube and GitHub, latest reads'} expanded={expandedWidget===id} customizing={customizing} onMove={()=>{const index=activeWidgets.indexOf(id);const next=[...activeWidgets];next.splice(index,1);next.splice((index+1)%next.length,0,id);setWidgetOrder(next)}} onExpand={()=>setExpandedWidget(expandedWidget===id?null:id)} onRemove={()=>setHiddenWidgets([...hiddenWidgets,id])}>{id==='performance'?<PerformanceChart range={range}/>:id==='resources'?<ResourceChart/>:<GrowthChart/>}</ChartWidget>)}
       </div>
       {hiddenWidgets.length > 0 && <button className="restore-widget" onClick={() => setHiddenWidgets([])}>Restore {hiddenWidgets.length} hidden widget{hiddenWidgets.length > 1 ? 's' : ''}</button>}
       <ActivityFeed openModal={openModal} />
@@ -523,8 +524,24 @@ function ChartWidget({ title, meta, children, expanded, onExpand, onRemove, onMo
 
 function PerformanceChart({ range }: { range?: string }) {
   const L = useLive()
-  const t = ['system', 'developer', 'github', 'youtube', 'files'].find(id => L.liveFor(id) && L.connectionFor(id))
-  return t ? <LiveHistory territory={t} range={range} /> : <EmptyState text="Connect a source to fill this chart. It draws only values PCMCP has read and stored." />
+  const connected = useMemo(() => {
+    const all = allTerritoryConnections(L.connections)
+    return [...all].sort((a, b) => {
+      const aLive = ['ok', 'partial'].includes(statusTag(a)) ? 1 : 0
+      const bLive = ['ok', 'partial'].includes(statusTag(b)) ? 1 : 0
+      if (bLive !== aLive) return bLive - aLive
+      const aData = L.latest.some(s => s.connection === a.id) ? 1 : 0
+      const bData = L.latest.some(s => s.connection === b.id) ? 1 : 0
+      return bData - aData
+    })
+  }, [L.connections, L.latest])
+  const [selectedId, setSelectedId] = useState<string>('')
+  useEffect(() => {
+    if (!connected.length) { setSelectedId(''); return }
+    if (!connected.some(c => c.id === selectedId)) setSelectedId(connected[0].id)
+  }, [connected, selectedId])
+  if (!connected.length) return <EmptyState text="Connect a source to fill this chart. It draws only values PCMCP has read and stored." />
+  return <LiveHistory connectionId={selectedId || connected[0].id} connections={connected} onConnectionChange={setSelectedId} showSourceSelector range={range} />
 }
 
 function ResourceChart() {
