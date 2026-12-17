@@ -22,7 +22,6 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
-os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (its child processes inherit this)
 
 RESULTS = []
 
@@ -69,6 +68,7 @@ def run_cli(env, *args, expect_ok=True):
 
 
 def main():
+    os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (set only when run as a selftest, never on import; its child processes inherit this)
     keep = "--keep" in sys.argv
     with_shot = "--with-screenshot" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="pcmcp_selftest_"))

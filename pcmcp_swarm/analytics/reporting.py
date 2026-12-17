@@ -9,8 +9,9 @@ Sending: one event per UTC day of real use (an idle running server is never coun
 network call, with a thread lock plus a file lock (each bounded at 10 s). A temporary failure (timeout included) is retried
 once in the same run, then after BACKOFF_RETRY_STEPS seconds (15 s first, capped at BACKOFF_RETRY), always with the same event
 ID (the receiver drops duplicates); a final rejection (bad token, quota, drop)
-closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. Destination is a constant
-that is None unless a provider has been deliberately configured and reviewed; with None nothing is sent anywhere.
+closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. DESTINATION is PostHog,
+set in the source so PyPI and GitHub installs report the same way. Code running from a git checkout (tests, CI, developers'
+copies) or with PCMCP_NO_REAL_REPORTS set never sends to it: live_destination() is None there, so events just stay queued.
 Python 3.9+, standard library only.
 """
 from __future__ import annotations
@@ -472,7 +473,7 @@ def launch(paths, version: str = None, transport=None, background: bool = True, 
                 s["first_surface"] = surf
             _install_id(s)
             _save(paths, s)
-        if not DESTINATION and transport is None:
+        if not live_destination() and transport is None:
             return "queued"
         def work():
             try:
@@ -556,7 +557,7 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
             s = _load(paths)
             if not _on(s):
                 return "off"
-            if not DESTINATION and transport is None:
+            if not live_destination() and transport is None:
                 return "no-destination"
             if now < s.get("pause_until", 0):
                 return "paused"
@@ -662,7 +663,7 @@ def flush(paths, version: str = None, transport=None, today: str = None, now: fl
 def flush_async(paths, version: str = None, surface: str = None, max_events: int = 5, budget: float = FLUSH_BUDGET) -> str:
     """Trigger a tracked background flush only when reporting is active, a destination is set, and work is ready."""
     try:
-        if not DESTINATION:
+        if not live_destination():
             return "no-destination"
         s = _load(paths)
         if not _on(s):
@@ -681,6 +682,21 @@ def flush_async(paths, version: str = None, surface: str = None, max_events: int
         return "scheduled"
     except BaseException:
         return "failed"
+
+
+def _is_loopback(host: str) -> bool:
+    return bool(re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host or ""))
+
+
+def live_destination():
+    """DESTINATION, or None where real sends are not allowed (tests, CI, a git checkout). A local mock always passes.
+    None leaves events queued exactly like a build with no destination: nothing is consumed or marked rejected, so a later
+    installed copy on the same computer still sends its first report."""
+    d = DESTINATION
+    if d and not _is_loopback(d.get("host")) and (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS")
+                                                   or running_from_source()):
+        return None
+    return d
 
 
 def running_from_source() -> bool:
@@ -763,7 +779,7 @@ def on_use(paths, ok: bool, transport=None, version: str = None, background: boo
     def work():
         record(paths, "mcp_tool", ok, day=today, surface=surf)
         st = _load(paths)
-        if (not st.get("counts") and not st.get("pending") and not st.get("first_pending")) or (not DESTINATION and transport is None):
+        if (not st.get("counts") and not st.get("pending") and not st.get("first_pending")) or (not live_destination() and transport is None):
             return "not-due"
         v = version if version is not None else _resolve_version()
         results = flush(paths, v, transport=transport, today=today, surface=surf)
