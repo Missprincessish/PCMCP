@@ -243,12 +243,13 @@ class _Lock:
 
 
 def receiver_name():
-    return (DESTINATION.get("name") or "PostHog") if DESTINATION else None
+    d = live_destination()
+    return (d.get("name") or "PostHog") if d else None
 
 
 def notice_text() -> str:
-    """NOTICE_TEXT, naming the receiving service once a destination is set (the constant stays the no-destination text)."""
-    if not DESTINATION:
+    """NOTICE_TEXT, naming the receiving service when this copy really sends (the constant stays the no-destination text)."""
+    if not live_destination():
         return NOTICE_TEXT
     old = "The service that receives it also sees"
     assert old in NOTICE_TEXT
@@ -256,7 +257,11 @@ def notice_text() -> str:
 
 
 def no_dest_note() -> str:
-    return "" if DESTINATION else "This build has no reporting destination yet, so nothing is sent anywhere.\n"
+    if live_destination():
+        return ""
+    if DESTINATION:
+        return "This copy runs from a source folder (or PCMCP_NO_REAL_REPORTS is set), so nothing is sent anywhere; reports stay queued.\n"
+    return "This build has no reporting destination yet, so nothing is sent anywhere.\n"
 
 
 def env_off() -> bool:
@@ -274,7 +279,7 @@ def status(paths) -> dict:
     explicit = s.get("choice") in ("on", "off")
     return {"acknowledged": explicit, "choice": s.get("choice") if explicit else None,
             "choice_source": "you" if explicit else "default (on)", "notice_shown": s.get("notice_version") == NOTICE_VERSION, "env_off": env_off(), "active": _on(s),
-            "destination_configured": bool(DESTINATION), "last_sent_day": s.get("last_sent_day"),
+            "destination_configured": bool(live_destination()), "last_sent_day": s.get("last_sent_day"),
             "last_error": s.get("last_error"), "sent_day_count": len(s.get("sent_days") or []),
             "rejected_days": (s.get("rejected_days") or [])[-10:], "delivered_note": "rejected days were not delivered and are not retried", "paused_until": s.get("pause_until"), "unsent_days": len(s.get("counts") or {}) + (1 if (s.get("pending") or {}).get("kind") != "first" and s.get("pending") else 0),
             "first_report": ("rejected" if str(s.get("first_reported", "")).startswith("rejected") else "sent" if s.get("first_reported") else "queued" if (s.get("first_pending") or (s.get("pending") or {}).get("kind") == "first") else "not yet")}
@@ -347,7 +352,7 @@ def mcp_notice(paths, err=None):
     if not _notice_needed(paths):
         return None
     err = err or sys.stderr
-    text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if DESTINATION else " This build has no reporting destination yet, so nothing is sent.")
+    text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if live_destination() else " This build has no reporting destination yet, so nothing is sent.")
     try:
         err.write(text + "\n"); err.flush()
     except Exception:
