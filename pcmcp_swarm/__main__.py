@@ -235,6 +235,7 @@ def cmd_registry(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m pcmcp_swarm", description="PCMCP deterministic bots")
+    ap.add_argument("--version", action="version", version=f"pcmcp {_pcmcp_version()}")
     ap.add_argument("--config", help="config file (default $PCMCP_CONFIG or ~/.pcmcp/config.json)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -345,7 +346,8 @@ def _pcmcp_version():
         from importlib.metadata import version
         return version("pcmcp")
     except Exception:
-        return "unknown"
+        from . import __version__
+        return __version__
 
 
 def _mcp_main(args=None):

@@ -37,7 +37,8 @@ class Paths(unittest.TestCase):
             with self.assertRaisesRegex(ConnectorError, "Did you mean"):
                 filewatch.FileWatch().validate({"folder": wrong_case})
 
-    @unittest.skipIf(os.geteuid() == 0, "root can read anything")
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                     "POSIX permissions only; root can read anything")
     def test_permission_denied_reason(self):
         locked = self.d / "locked"; locked.mkdir()
         os.chmod(locked, 0)

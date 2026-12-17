@@ -219,8 +219,21 @@ class T(unittest.TestCase):
         self.assertEqual(R.send_if_due(self.paths, "1", transport=self.tr, now=2), "sent")
 
     def test_windows_lock_path_with_a_simulated_msvcrt(self):
-        """SIMULATED: there is no Windows here. This runs the msvcrt branch against a fake msvcrt built on flock, to prove
-        the branch's logic (non-blocking attempt, bounded retry, unlock), NOT that real Windows behaves the same."""
+        """Runs the msvcrt lock branch directly on real Windows, or against a fake msvcrt built on flock on POSIX."""
+        if os.name == "nt":
+            R.acknowledge(self.paths, "on")
+            f = open(self.paths["analytics"] / "reporting.lock", "a+b")
+            g = open(self.paths["analytics"] / "reporting.lock", "a+b")
+            try:
+                self.assertTrue(R._try_lock(f))
+                self.assertFalse(R._try_lock(g))
+                R._unlock(f)
+                self.assertTrue(R._try_lock(g))
+                R._unlock(g)
+            finally:
+                f.close()
+                g.close()
+            return
         import types, fcntl
         fake = types.ModuleType("msvcrt"); fake.LK_NBLCK, fake.LK_UNLCK = 1, 0
         def locking(fd, mode, n):
