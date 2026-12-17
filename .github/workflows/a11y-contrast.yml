@@ -1,8 +1,14 @@
 name: Accessibility Contrast Gate
 
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   contrast-audit:
@@ -26,13 +32,24 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
-      - name: Install Playwright Chromium and axe-core
-        run: |
-          mkdir -p /tmp/a11y-runner
-          npm --prefix /tmp/a11y-runner install --no-save playwright axe-core
-          /tmp/a11y-runner/node_modules/.bin/playwright install --with-deps chromium
+      - name: Resolve locked Playwright version
+        id: playwright-version
+        run: echo "version=$(node -p "require('./ui_src/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright Chromium and system dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir ui_src exec playwright install --with-deps chromium
+
+      - name: Install Playwright Chromium system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --dir ui_src exec playwright install-deps chromium
 
       - name: Run WCAG 2.2 AA color-contrast audit across all 8 views
-        env:
-          NODE_PATH: /tmp/a11y-runner/node_modules
-        run: node scripts/a11y_contrast_check.mjs
+        run: pnpm --dir ui_src test:a11y-contrast
