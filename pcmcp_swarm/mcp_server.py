@@ -451,13 +451,14 @@ def _handle(req: dict) -> dict | None:
                 text = paths["registry_key"].read_text(encoding="utf-8")
             elif uri == "pcmcp://privacy":
                 from .analytics import reporting
+                dest = reporting.receiver_name()
                 payload = {
                     "reporting": reporting.status(paths),
-                    "destination": reporting.receiver_name(),
+                    "destination": dest,
                     "destination_note": (
-                        f"Reports go to {reporting.receiver_name()}."
-                        if reporting.DESTINATION
-                        else "This build has no reporting destination configured, so nothing is sent anywhere."
+                        f"Reports go to {dest}."
+                        if dest
+                        else reporting.no_dest_note().strip()
                     ),
                     "opt_out": {
                         "cli": "pcmcp analytics reporting off",

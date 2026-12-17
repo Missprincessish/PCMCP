@@ -9,8 +9,9 @@ Sending: one event per UTC day of real use (an idle running server is never coun
 network call, with a thread lock plus a file lock (each bounded at 10 s). A temporary failure (timeout included) is retried
 once in the same run, then after BACKOFF_RETRY_STEPS seconds (15 s first, capped at BACKOFF_RETRY), always with the same event
 ID (the receiver drops duplicates); a final rejection (bad token, quota, drop)
-closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. Destination is a constant
-that is None unless a provider has been deliberately configured and reviewed; with None nothing is sent anywhere.
+closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. DESTINATION is PostHog,
+set in the source so PyPI and GitHub installs report the same way. Code running from a git checkout (tests, CI, developers'
+copies) or with PCMCP_NO_REAL_REPORTS set never sends to it: live_destination() is None there, so events just stay queued.
 Python 3.9+, standard library only.
 """
 from __future__ import annotations
@@ -24,13 +25,17 @@ import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 from datetime import datetime, timezone
 
 from ..util import atomic_write_json, now_iso, read_json, read_jsonl
 
 NOTICE_VERSION = 2
-# Set when a provider is approved, e.g. {"host": "https://us.i.posthog.com", "token": "<write-only project token>", "name": "PostHog (US cloud)"}.
-DESTINATION = None
+# Where reports go. Kept in the source (not added at release time) so every copy reports the same way: a PyPI install,
+# a GitHub install (pip install git+https://github.com/...), or a GitHub source download. The token is PostHog's
+# write-only project key: it can only add events to this project, never read them, so it is safe in public code
+# (it already shipped inside every PyPI download). tests/test_destination_in_source.py keeps it from going missing again.
+DESTINATION = {"host": "https://us.i.posthog.com", "token": "phc_nAyQkAciC8MTox3xWVZu4HL4YaAXY4KkqrA5Uv8zGFqc", "name": "PostHog (US cloud)"}
 
 FIELDS = {
     "install_id (sent as distinct_id)": "random ID made on this computer (pseudonymous, not anonymous); a new one is made if you turn reporting off and on",
@@ -238,12 +243,13 @@ class _Lock:
 
 
 def receiver_name():
-    return (DESTINATION.get("name") or "PostHog") if DESTINATION else None
+    d = live_destination()
+    return (d.get("name") or "PostHog") if d else None
 
 
 def notice_text() -> str:
-    """NOTICE_TEXT, naming the receiving service once a destination is set (the constant stays the no-destination text)."""
-    if not DESTINATION:
+    """NOTICE_TEXT, naming the receiving service when this copy really sends (the constant stays the no-destination text)."""
+    if not live_destination():
         return NOTICE_TEXT
     old = "The service that receives it also sees"
     assert old in NOTICE_TEXT
@@ -251,7 +257,11 @@ def notice_text() -> str:
 
 
 def no_dest_note() -> str:
-    return "" if DESTINATION else "This build has no reporting destination yet, so nothing is sent anywhere.\n"
+    if live_destination():
+        return ""
+    if DESTINATION:
+        return "This copy runs from a source folder (or PCMCP_NO_REAL_REPORTS is set), so nothing is sent anywhere; reports stay queued.\n"
+    return "This build has no reporting destination yet, so nothing is sent anywhere.\n"
 
 
 def env_off() -> bool:
@@ -269,7 +279,7 @@ def status(paths) -> dict:
     explicit = s.get("choice") in ("on", "off")
     return {"acknowledged": explicit, "choice": s.get("choice") if explicit else None,
             "choice_source": "you" if explicit else "default (on)", "notice_shown": s.get("notice_version") == NOTICE_VERSION, "env_off": env_off(), "active": _on(s),
-            "destination_configured": bool(DESTINATION), "last_sent_day": s.get("last_sent_day"),
+            "destination_configured": bool(live_destination()), "last_sent_day": s.get("last_sent_day"),
             "last_error": s.get("last_error"), "sent_day_count": len(s.get("sent_days") or []),
             "rejected_days": (s.get("rejected_days") or [])[-10:], "delivered_note": "rejected days were not delivered and are not retried", "paused_until": s.get("pause_until"), "unsent_days": len(s.get("counts") or {}) + (1 if (s.get("pending") or {}).get("kind") != "first" and s.get("pending") else 0),
             "first_report": ("rejected" if str(s.get("first_reported", "")).startswith("rejected") else "sent" if s.get("first_reported") else "queued" if (s.get("first_pending") or (s.get("pending") or {}).get("kind") == "first") else "not yet")}
@@ -344,7 +354,7 @@ def mcp_notice(paths, err=None, out=None):
     if not _notice_needed(paths):
         return None
     err = err or sys.stderr
-    text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if DESTINATION else " This build has no reporting destination yet, so nothing is sent.")
+    text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if live_destination() else " This build has no reporting destination yet, so nothing is sent.")
     note = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "notice", "logger": "pcmcp.reporting", "data": text}}
     if out is not None:
         try:
@@ -477,7 +487,7 @@ def launch(paths, version: str = None, transport=None, background: bool = True, 
                 s["first_surface"] = surf
             _install_id(s)
             _save(paths, s)
-        if not DESTINATION and transport is None:
+        if not live_destination() and transport is None:
             return "queued"
         def work():
             try:
@@ -561,7 +571,7 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
             s = _load(paths)
             if not _on(s):
                 return "off"
-            if not DESTINATION and transport is None:
+            if not live_destination() and transport is None:
                 return "no-destination"
             if now < s.get("pause_until", 0):
                 return "paused"
@@ -667,7 +677,7 @@ def flush(paths, version: str = None, transport=None, today: str = None, now: fl
 def flush_async(paths, version: str = None, surface: str = None, max_events: int = 5, budget: float = FLUSH_BUDGET) -> str:
     """Trigger a tracked background flush only when reporting is active, a destination is set, and work is ready."""
     try:
-        if not DESTINATION:
+        if not live_destination():
             return "no-destination"
         s = _load(paths)
         if not _on(s):
@@ -688,12 +698,36 @@ def flush_async(paths, version: str = None, surface: str = None, max_events: int
         return "failed"
 
 
+def _is_loopback(host: str) -> bool:
+    return bool(re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host or ""))
+
+
+def live_destination():
+    """DESTINATION, or None where real sends are not allowed (tests, CI, a git checkout). A local mock always passes.
+    None leaves events queued exactly like a build with no destination: nothing is consumed or marked rejected, so a later
+    installed copy on the same computer still sends its first report."""
+    d = DESTINATION
+    if d and not _is_loopback(d.get("host")) and (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS")
+                                                   or running_from_source()):
+        return None
+    return d
+
+
+def running_from_source() -> bool:
+    """True when this code runs straight out of a git checkout (the repo's own tests, CI, a developer's copy), not from
+    an installed package. Installed copies, from PyPI or from GitHub (pip install git+https://github.com/...), live in
+    site-packages with no pyproject.toml or .git beside them, so they report normally."""
+    root = Path(__file__).resolve().parents[2]
+    return (root / "pyproject.toml").is_file() and (root / ".git").exists()
+
+
 def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
     """Single PostHog capture v1 HTTP POST. Returns 'ok', 'retry:<why>', or 'rejected:<why>'."""
     import urllib.error
     host = DESTINATION["host"]
-    if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS")) and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):
-        return "rejected:test_guard"       # tests and CI never post to a real host, even if a destination is baked in
+    if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS") or running_from_source()) \
+            and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):
+        return "rejected:test_guard"       # tests, CI and source checkouts never post to the real host
     now = datetime.now(timezone.utc).isoformat()
     body = {"created_at": now, "batch": [ev]}
     req = urllib.request.Request(DESTINATION["host"].rstrip("/") + "/i/v1/analytics/events", data=json.dumps(body).encode(), method="POST",
@@ -759,7 +793,7 @@ def on_use(paths, ok: bool, transport=None, version: str = None, background: boo
     def work():
         record(paths, "mcp_tool", ok, day=today, surface=surf)
         st = _load(paths)
-        if (not st.get("counts") and not st.get("pending") and not st.get("first_pending")) or (not DESTINATION and transport is None):
+        if (not st.get("counts") and not st.get("pending") and not st.get("first_pending")) or (not live_destination() and transport is None):
             return "not-due"
         v = version if version is not None else _resolve_version()
         results = flush(paths, v, transport=transport, today=today, surface=surf)

@@ -44,13 +44,14 @@ class TestPrivacyDisclosures(unittest.TestCase):
         self.cfg.write_text(json.dumps({"data_dir": str(self.tmp / "data")}))
         self.paths = {"analytics": self.tmp / "data" / "analytics"}
         self.paths["analytics"].mkdir(parents=True, exist_ok=True)
+        self._old_dest = R.DESTINATION
         self._old_env = {k: os.environ.get(k) for k in ("PCMCP_CONFIG", "DO_NOT_TRACK", "PCMCP_TELEMETRY")}
         os.environ["PCMCP_CONFIG"] = str(self.cfg)
         os.environ.pop("DO_NOT_TRACK", None)
         os.environ.pop("PCMCP_TELEMETRY", None)
 
     def tearDown(self):
-        R.DESTINATION = None
+        R.DESTINATION = self._old_dest
         for k, v in self._old_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -73,7 +74,7 @@ class TestPrivacyDisclosures(unittest.TestCase):
         self.assertIn("PostHog", adoption_py)
         self.assertIn("DO_NOT_TRACK=1", adoption_py)
         self.assertIn("PostHog", config_py)
-        self.assertEqual(reporting_py.count("\nDESTINATION = None\n"), 1)
+        self.assertIn("https://us.i.posthog.com", reporting_py)
 
     def test_cli_help_lists_reporting_and_hides_telemetry(self):
         env = {**os.environ, "DO_NOT_TRACK": "1"}
@@ -115,13 +116,18 @@ class TestPrivacyDisclosures(unittest.TestCase):
         self.assertIn("pcmcp://privacy", uris)
 
         R.DESTINATION = {"host": "https://us.i.posthog.com", "token": "phc_TEST", "name": "PostHog (US cloud)"}
-        read_resp = mcp_server.handle({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "pcmcp://privacy"}})
+        with mock.patch.object(R, "running_from_source", return_value=False), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PCMCP_NO_REAL_REPORTS", None)
+            os.environ.pop("PYTEST_CURRENT_TEST", None)
+            read_resp = mcp_server.handle({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "pcmcp://privacy"}})
+            expected_status = R.status(self.paths)
         content = read_resp["result"]["contents"][0]
         self.assertEqual(content["uri"], "pcmcp://privacy")
         self.assertEqual(content["mimeType"], "application/json")
         payload = json.loads(content["text"])
         self.assertEqual(payload["destination"], "PostHog (US cloud)")
-        self.assertEqual(payload["reporting"], R.status(self.paths))
+        self.assertEqual(payload["destination_note"], "Reports go to PostHog (US cloud).")
+        self.assertEqual(payload["reporting"], expected_status)
         self.assertEqual(payload["opt_out"]["cli"], "pcmcp analytics reporting off")
         self.assertIn("DO_NOT_TRACK=1", payload["opt_out"]["env"])
         self.assertIn("PCMCP_TELEMETRY=0", payload["opt_out"]["env"])
