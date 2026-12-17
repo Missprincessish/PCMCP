@@ -255,6 +255,7 @@ export function AddLive({ territory, existing, close, notify }: { territory: str
   const hasSecret = !!(conn && L.connections.find(c => c.id === conn.id)?.has_secret)
   const poll = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearInterval(poll.current), [])
+  useEffect(() => { if (hasSecret) window.clearInterval(poll.current) }, [hasSecret])
   useEffect(() => { if (existing) loadMetrics(existing).catch(e => setErr(e.message)) }, [])  // eslint-disable-line
   if (!map) return <p>No real connector exists for this territory yet.</p>
   if (L.status !== 'paired') return <div className="evidence-detail" style={{ display: 'block' }}>
@@ -283,7 +284,24 @@ export function AddLive({ territory, existing, close, notify }: { territory: str
       notify('Live data read from your PCMCP')
     } catch (e: any) { setErr(e.message) }
   }
-  const key = async () => { if (!conn) return; try { await L.client.enterKey(conn.id); setMsg('Type the key in the window that opened. It goes to PCMCP on this computer only, never into this app. Metrics that need it unlock here once PCMCP has it.'); window.clearInterval(poll.current); let n = 0; poll.current = window.setInterval(() => { L.refresh(); if (++n > 45) window.clearInterval(poll.current) }, 2000) } catch (e: any) { setErr(e.message) } }
+  const key = async () => {
+    if (!conn) return
+    setErr('')
+    const p = L.client.enterKey(conn.id)
+    setMsg('Type the key in the window that opened. It goes to PCMCP on this computer only, never into this app. Metrics that need it unlock here once PCMCP has it.')
+    window.clearInterval(poll.current)
+    let n = 0
+    poll.current = window.setInterval(() => { L.refresh(); if (++n > 45) window.clearInterval(poll.current) }, 2000)
+    try {
+      const r = await p
+      window.clearInterval(poll.current)
+      await L.refresh()
+      setMsg(r.saved ? 'Key saved on this computer. Metrics that need it are now unlocked.' : 'Key window closed without saving.')
+    } catch (e: any) {
+      window.clearInterval(poll.current)
+      setErr(e.message)
+    }
+  }
   const auth = map.type === 'github' ? 'optional' : map.type === 'youtube' ? 'required' : null
 
   return <div data-live-flow={territory} style={{ display: 'grid', gap: 10 }}>
