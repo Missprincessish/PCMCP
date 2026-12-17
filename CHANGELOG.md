@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.1 - 2026-12-17
+Fix: on a fresh install, the first usage report now gets sent even on a slow connection.
+- Before, the first report gave up after 3 seconds and then waited 10 minutes to try again, so it showed "queued, not sent".
+- Now each send gets 5 seconds, a failed send is retried half a second later, and the next tries come after 15 s, 1 min and 5 min (10 min at most).
+- The first command after a fresh install waits up to 12 seconds on exit so that first report can finish (once per install). Every other command still exits within half a second. If the connection is refused it exits right away; if the network just hangs, it waits 12 seconds at most.
+- The MCP server sends its report in the background and never delays startup or the first tool call.
+- Opt-out (`DO_NOT_TRACK=1`, `pcmcp analytics reporting off`) is unchanged. No other changes in this release.
+
 ## 1.5.0 - 2026-12-02
 PCMCP is now an app you click to open. Your dashboard updates itself with one button.
 - **PCMCP app (macOS).** Run `pcmcp app` once. It puts PCMCP in your Applications folder; after that you open it like any app (Launchpad, Spotlight, Dock). It starts PCMCP for you, opens the dashboard in its own window, and stays in the menu bar when you close the window so counting continues. Quit from the menu-bar icon. Optional "Start PCMCP when I log in". No Terminal, no commands to remember.

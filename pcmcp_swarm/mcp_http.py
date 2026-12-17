@@ -25,11 +25,117 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import mcp_server
 
 MAX_BODY = 1_000_000
+MAX_CHUNK_LINE = 8192
+MAX_TRAILER_LINES = 64
 REQUEST_TIMEOUT = 15          # seconds a client may stall on one connection
 MIN_TOKEN_CHARS = 32
 _CALL_LOCK = threading.Lock()  # tool calls touch shared files: run one at a time
 PATH = "/mcp"
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "[::1]", "::1"}
+_HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
+
+
+class _BodyError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _read_exact(rfile, n: int) -> bytes:
+    if n == 0:
+        return b""
+    buf = bytearray()
+    while len(buf) < n:
+        piece = rfile.read(n - len(buf))
+        if not piece:
+            break
+        buf.extend(piece)
+    return bytes(buf)
+
+
+def _readline_bounded(rfile, max_len: int = MAX_CHUNK_LINE) -> bytes:
+    line = rfile.readline(max_len + 1)
+    if not line:
+        raise _BodyError(400, "truncated chunked body")
+    if len(line) > max_len:
+        raise _BodyError(400, "chunk header or trailer line too long")
+    if not line.endswith(b"\r\n"):
+        raise _BodyError(400, "malformed chunk line ending")
+    return line[:-2]
+
+
+def _read_chunked_body(rfile, max_body: int = MAX_BODY) -> bytes:
+    chunks = bytearray()
+    total = 0
+    while True:
+        line = _readline_bounded(rfile, MAX_CHUNK_LINE)
+        if b";" in line:
+            size_part = line.split(b";", 1)[0].rstrip(b" \t")
+        else:
+            size_part = line
+        if not size_part or not all(b in _HEX_BYTES for b in size_part):
+            raise _BodyError(400, "invalid chunk size")
+        size = int(size_part, 16)
+        if size == 0:
+            break
+        if total + size > max_body:
+            raise _BodyError(413, "body too large")
+        data = _read_exact(rfile, size)
+        if len(data) != size:
+            raise _BodyError(400, "truncated chunk data")
+        if _read_exact(rfile, 2) != b"\r\n":
+            raise _BodyError(400, "malformed chunk delimiter")
+        chunks.extend(data)
+        total += size
+    trailers = 0
+    while True:
+        tline = _readline_bounded(rfile, MAX_CHUNK_LINE)
+        if tline == b"":
+            break
+        trailers += 1
+        if trailers > MAX_TRAILER_LINES:
+            raise _BodyError(400, "too many trailer headers")
+    return bytes(chunks)
+
+
+def _read_request_body(headers, rfile, max_body: int = MAX_BODY) -> bytes:
+    te_headers = headers.get_all("Transfer-Encoding") or []
+    cl_headers = headers.get_all("Content-Length") or []
+    if te_headers and cl_headers:
+        raise _BodyError(400, "conflicting Transfer-Encoding and Content-Length headers")
+    if te_headers:
+        codings = []
+        for header_val in te_headers:
+            for part in header_val.split(","):
+                token = part.strip().lower()
+                if token:
+                    codings.append(token)
+        if not codings:
+            raise _BodyError(400, "invalid Transfer-Encoding")
+        if any(c != "chunked" for c in codings):
+            raise _BodyError(501, "unsupported Transfer-Encoding")
+        if len(codings) != 1:
+            raise _BodyError(400, "invalid Transfer-Encoding")
+        return _read_chunked_body(rfile, max_body)
+    if not cl_headers:
+        return b""
+    parsed = []
+    for header_val in cl_headers:
+        for part in header_val.split(","):
+            val = part.strip()
+            if not val or not val.isascii() or not val.isdigit():
+                raise _BodyError(400, "invalid Content-Length")
+            parsed.append(int(val))
+    if not parsed or len(set(parsed)) != 1:
+        raise _BodyError(400, "conflicting Content-Length headers")
+    length = parsed[0]
+    if length > max_body:
+        raise _BodyError(413, "body too large")
+    raw = _read_exact(rfile, length)
+    if len(raw) != length:
+        raise _BodyError(400, "truncated request body")
+    return raw
 
 
 def _hostname(value: str) -> str:
@@ -97,18 +203,17 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set, config_pa
             if not self._guard():
                 return
             ver = self.headers.get("MCP-Protocol-Version")
-            if ver is not None and ver not in mcp_server.SUPPORTED_VERSIONS:
-                return self._send(400, {"error": f"unsupported MCP-Protocol-Version {ver}"})
+            if ver is not None:
+                ver = ver.strip()
+                if ver not in mcp_server.SUPPORTED_VERSIONS:
+                    return self._send(400, {"error": f"unsupported MCP-Protocol-Version {ver}"})
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                length = -1
-            if length < 0 or length > MAX_BODY:
-                return self._send(413, {"error": "body too large or missing length"})
-            raw = self.rfile.read(length)
+                raw = _read_request_body(self.headers, self.rfile, MAX_BODY)
+            except _BodyError as e:
+                return self._send(e.code, {"error": e.message})
             try:
                 req = json.loads(raw)
-            except json.JSONDecodeError as e:
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 return self._send(400, {"jsonrpc": "2.0", "id": None,
                                         "error": {"code": -32700, "message": f"parse error: {e}"}})
             if not isinstance(req, dict):
@@ -118,7 +223,11 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set, config_pa
                 return self._send(202)
             try:
                 with _CALL_LOCK:
-                    resp = mcp_server.handle(req) if config_path is None else mcp_server.handle(req, config_path=config_path)
+                    resp = (
+                        mcp_server.handle(req, surface="mcp_http")
+                        if config_path is None
+                        else mcp_server.handle(req, config_path=config_path, surface="mcp_http")
+                    )
             except Exception as e:  # never leak a traceback to the client; details go to stderr only
                 sys.stderr.write(f"pcmcp-http: internal error: {type(e).__name__}\n")
                 rid = req.get("id") if isinstance(req.get("id"), (str, int)) else None
@@ -129,6 +238,14 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set, config_pa
             if resp is None:                      # notification
                 return self._send(202)
             self._send(200, resp)
+            if req.get("method") == "initialize" and "error" not in resp:
+                try:
+                    from .analytics import reporting
+                    paths = mcp_server._get_ctx(config_path)[1]
+                    reporting.mcp_notice(paths)
+                    reporting.launch(paths, mcp_server._server_version(), background=True, surface="mcp_http")
+                except BaseException:
+                    pass
 
     return Handler
 
@@ -176,4 +293,9 @@ def serve_http(host: str = "127.0.0.1", port: int = 8765, extra_hosts=(), extra_
         pass
     finally:
         srv.server_close()
+        try:
+            from .analytics import reporting
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
+        except BaseException:
+            pass
     return 0
