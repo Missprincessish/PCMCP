@@ -17,7 +17,7 @@ from pathlib import Path
 import json
 import re
 
-from ..util import canonical_json, now_iso, read_json
+from ..util import canonical_json, now_iso
 
 NAMESPACE = "pcmcp-drive-approval"
 IDENTITY = "pcmcp-owner"

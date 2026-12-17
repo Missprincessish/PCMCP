@@ -1,16 +1,16 @@
-import type { AriaAttributes, ReactNode, Ref } from 'react'
+import type { AriaAttributes, ReactNode, Ref } from "react";
 
 type ToggleSwitchLabelProps =
   | { label: string; labelledBy?: never }
-  | { label?: never; labelledBy: string }
+  | { label?: never; labelledBy: string };
 
 export type ToggleSwitchProps = ToggleSwitchLabelProps & {
-  checked: boolean
-  onChange?: (next: boolean) => void
-  disabled?: boolean
-  className?: string
-  id?: string
-}
+  checked: boolean;
+  onChange?: (next: boolean) => void;
+  disabled?: boolean;
+  className?: string;
+  id?: string;
+};
 
 export function ToggleSwitch({
   checked,
@@ -29,25 +29,25 @@ export function ToggleSwitch({
       aria-checked={checked}
       aria-label={label}
       aria-labelledby={labelledBy}
-      className={`toggle${checked ? ' on' : ''}${className ? ` ${className}` : ''}`}
+      className={`toggle${checked ? " on" : ""}${className ? ` ${className}` : ""}`}
       disabled={disabled}
       onClick={() => onChange?.(!checked)}
     >
       <i aria-hidden="true" />
     </button>
-  )
+  );
 }
 
 export type DisclosureButtonProps = {
-  ref?: Ref<HTMLButtonElement>
-  label: string
-  expanded: boolean
-  controlsId: string
-  hasPopup?: AriaAttributes['aria-haspopup']
-  onClick: () => void
-  className?: string
-  children: ReactNode
-}
+  ref?: Ref<HTMLButtonElement>;
+  label: string;
+  expanded: boolean;
+  controlsId: string;
+  hasPopup?: AriaAttributes["aria-haspopup"];
+  onClick: () => void;
+  className?: string;
+  children: ReactNode;
+};
 
 export function DisclosureButton({
   ref,
@@ -72,5 +72,5 @@ export function DisclosureButton({
     >
       {children}
     </button>
-  )
+  );
 }

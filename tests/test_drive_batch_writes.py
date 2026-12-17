@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from pcmcp_swarm import util
-from pcmcp_swarm.drive import api, inventory, planfile, runs, swarm
+from pcmcp_swarm.drive import api, inventory, runs, swarm
 from pcmcp_swarm.drive.fake import FakeDrive, seed_demo
 from pcmcp_swarm.drive.selftest import sample_plan
 

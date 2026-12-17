@@ -1,4 +1,4 @@
-import io, os, unittest
+import os, unittest
 from unittest import mock
 from pcmcp_swarm.analytics import reporting as R
 

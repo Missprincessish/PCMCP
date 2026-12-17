@@ -4,7 +4,7 @@ Opt-in: runs only with PCMCP_LIVE_TESTS=1. It reads the live public GitHub API t
 once through the connector and once directly, and requires exact agreement on the
 public counters. Traffic metrics are token-gated and not exercised here.
 """
-import json, os, unittest
+import os, unittest
 
 from pcmcp_swarm.analytics.connectors.github import GitHub
 from pcmcp_swarm.analytics.connectors._http import get_json

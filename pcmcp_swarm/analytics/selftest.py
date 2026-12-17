@@ -86,7 +86,7 @@ for line in sys.stdin:
 def main(argv=None) -> int:
     os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (set only when run as a selftest, never on import; its child processes inherit this)
     from pcmcp_swarm import config as config_mod
-    from pcmcp_swarm.analytics import connectors, telemetry, notion_report
+    from pcmcp_swarm.analytics import telemetry, notion_report
     from pcmcp_swarm.analytics.connectors import ConnectorError, mcp_client
     from pcmcp_swarm.analytics.engine import Engine
     from pcmcp_swarm.analytics.core import observation
@@ -330,7 +330,6 @@ def main(argv=None) -> int:
         import http.client
         from pcmcp_swarm.analytics import api as api_mod
         ALLOWED_O = "https://pcmcp-ui.example"
-        acfg = {"data_dir": str(tmp / "data"), "analytics": {}}
         srv = api_mod.Server(cfg, paths, 0, [ALLOWED_O], allow_manage=False)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
 
@@ -430,7 +429,7 @@ def main(argv=None) -> int:
         st, _, _, raw = R3("POST", "/approve", token=False, body=b"t=" + t2.encode() + b"&a=allow", ctype="application/x-www-form-urlencoded")
         page = raw.decode()
         sess = _re.search(r'"token": "([^"]+)"', page)[1]
-        check("Allow hands the token only to window.opener at exactly that origin", st == 200 and f'postMessage(' in page and f'"{UI}")' in page and srv3.token not in page)
+        check("Allow hands the token only to window.opener at exactly that origin", st == 200 and 'postMessage(' in page and f'"{UI}")' in page and srv3.token not in page)
         s_ok = R3("GET", "/v1/connections", token=False, origin=UI, extra={"Authorization": "Bearer " + sess})
         s_other = R3("GET", "/v1/connections", token=False, origin="https://evil.example", extra={"Authorization": "Bearer " + sess})
         s_none = R3("GET", "/v1/connections", token=False, extra={"Authorization": "Bearer " + sess})

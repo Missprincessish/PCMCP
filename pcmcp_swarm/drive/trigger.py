@@ -516,7 +516,7 @@ class Watcher:
                 if arg.startswith("findread."):
                     reply = browse.find_read(arg.removeprefix("findread."))
                     return dict(base, acted=True, _reply_text=reply, _attach=[])
-                result = browse.run(arg, req / "browse.txt")
+                browse.run(arg, req / "browse.txt")
             except (ValueError, OSError) as e:
                 return dict(base, acted=False, refused=str(e)[:250])
             listing = (req / "browse.txt").read_text(encoding="utf-8")

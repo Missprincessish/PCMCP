@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import connectors, telemetry
+from . import connectors
 from .connectors import ConnectorError
 from .connectors.mcp_client import PRESETS
 from .engine import Engine
@@ -903,7 +903,6 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
         threading.Thread(target=_auto_collect, args=(srv, auto_collect_hours, stop), daemon=True).start()
         out(f"Auto-collect: re-reads your connections every {auto_collect_hours} h while this server runs (off: --auto-collect 0)")
     out(f"PCMCP analytics API on http://127.0.0.1:{srv.port}/v1  (loopback only)")
-    import sys
     if sys.stdout.isatty():
         out(f"Owner token for command-line use (shown only in this terminal, new each run): {srv.token}")
     else:

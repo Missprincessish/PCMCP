@@ -15,6 +15,7 @@ edits in `src/App.tsx` (live-data hook, LIVE/DEMO labels, connection cards, Priv
 nav active-state fix, live-data activity feed).
 
 ## Toolchain (recorded 2026-11-29, corrected)
+
 - Node v22.23.5, pnpm 12.23.0, vite 8.1.7 (linux-x64), exactly what the included pnpm-lock.yaml pins.
 - Install: pnpm install --frozen-lockfile. Build: npx --no-install vite build -> dist/assets/index-*.js.
 - Earlier builds in this custody chain used a node_modules that had drifted to vite 8.4.0 while the lockfile

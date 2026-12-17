@@ -16,7 +16,7 @@ import traceback
 from pathlib import Path
 
 from . import FOLDER_MIME, sub_bot_names
-from . import inventory as inv_mod, planfile, runs
+from . import planfile, runs
 from .api import TRANSIENT
 
 
