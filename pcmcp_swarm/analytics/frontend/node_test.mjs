@@ -8,6 +8,8 @@ const fetchImpl = (u, o = {}) => fetch(u, { ...o, headers: { ...(o.headers || {}
 const c = new PcmcpClient({ api, fetchImpl });
 check("unpaired client refuses without calling the network", await c.connections().then(() => false, e => e instanceof PcmcpError && e.status === 401));
 check("available() sees the running server", await c.available());
+const errClient = new PcmcpClient({ api, fetchImpl: async () => ({ ok: false, status: 500 }) });
+check("available() returns true for non-401 HTTP error responses", await errClient.available());
 c.token = token; c.manage = true;
 const cn = await c.connectors();
 check("connectors() lists types with auth kind", cn.connectors.some(x => x.type === "pypi" && x.auth === "none") && cn.connectors.some(x => x.auth === "api_key"));

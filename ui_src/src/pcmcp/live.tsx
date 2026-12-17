@@ -1,9 +1,9 @@
 // Live data layer: talks to the owner's own PCMCP on this computer (loopback API). The designed UI keeps working
 // with its demo data when PCMCP is not running, not paired, or a territory has no real connection.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { PcmcpClient, statusTag } from './pcmcp-client.js'
+import { PcmcpClient, statusTag } from '@pcmcp-client'
 import { systemNotify } from './prefs'
-import type { Connection, MetricInfo } from './pcmcp-client.js'
+import type { Connection, MetricInfo } from '@pcmcp-client'
 
 // Served by `pcmcp analytics serve` (any port): use the page's own origin. Vite dev server (5173) or an explicit env keeps the old default.
 const _loop = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname) && window.location.port !== '5173'

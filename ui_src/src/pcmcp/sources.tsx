@@ -1,6 +1,6 @@
 // AI Agents, Advertising and Business pages (1.5.0): several real sources per page, each its own card. Real values only.
 import { useEffect, useState } from 'react'
-import type { Connection, MetricInfo } from './pcmcp-client.js'
+import type { Connection, MetricInfo } from '@pcmcp-client'
 import { useLive, ago, formatValue, metricLabel, LiveStatusBar } from './live'
 import { StatusPill, pillFor, statusDetail, canPickFolder, pickFolder } from './files'
 
