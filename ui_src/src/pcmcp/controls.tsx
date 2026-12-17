@@ -40,7 +40,13 @@ export function ToggleSwitch({
 
 export type DisclosureButtonProps = {
   ref?: Ref<HTMLButtonElement>
-  label: string
+  /**
+   * Accessible label for the disclosure button.
+   * Callers with visible text children should omit `label` (so the accessible name
+   * comes directly from `children`) or start `label` with that visible text per
+   * WCAG 2.2 SC 2.5.3 (Label in Name). Icon-only callers must provide a non-empty `label`.
+   */
+  label?: string
   expanded: boolean
   controlsId: string
   hasPopup?: AriaAttributes['aria-haspopup']
@@ -64,7 +70,7 @@ export function DisclosureButton({
       ref={ref}
       type="button"
       className={className}
-      aria-label={label}
+      aria-label={label || undefined}
       aria-expanded={expanded}
       aria-controls={controlsId}
       aria-haspopup={hasPopup}
