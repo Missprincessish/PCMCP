@@ -1,8 +1,11 @@
-import unittest
+import os, unittest
+from unittest import mock
 from pcmcp_swarm.analytics import reporting as R
 
+ORIGINAL = R.DESTINATION
+
 class T(unittest.TestCase):
-    def tearDown(self): R.DESTINATION = None
+    def tearDown(self): R.DESTINATION = ORIGINAL       # restore, so no later test depends on this file running first
     def test_no_destination_text_unchanged(self):
         R.DESTINATION = None
         self.assertEqual(R.notice_text(), R.NOTICE_TEXT)
@@ -10,10 +13,12 @@ class T(unittest.TestCase):
         self.assertNotIn("Reports go to", R.NOTICE_TEXT)
     def test_destination_names_receiver_and_drops_no_dest_line(self):
         R.DESTINATION = {"host": "https://us.i.posthog.com", "token": "x", "name": "PostHog (US cloud)"}
-        t = R.notice_text()
+        with mock.patch.object(R, "running_from_source", return_value=False), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PCMCP_NO_REAL_REPORTS", None); os.environ.pop("PYTEST_CURRENT_TEST", None)
+            t = R.notice_text(); note = R.no_dest_note()
         self.assertIn("Reports go to PostHog (US cloud)", t)
         self.assertIn("pseudonymous, not anonymous", t)
-        self.assertNotIn("no reporting destination", t + R.no_dest_note())
+        self.assertNotIn("no reporting destination", t + note)
         self.assertFalse(t.startswith("anonymous"))
     def test_connector_query_excludes_proof_ids(self):
         import inspect
