@@ -1,5 +1,6 @@
 // Settings that really do something (1.5.0). Each one is read where it acts; changing it anywhere updates everywhere.
 import { useEffect, useState } from 'react'
+import { callNativeBridge, hasNativeBridge } from './bridge'
 
 const EVT = 'pcmcp-pref'
 export function getPref<T>(key: string, def: T): T { try { const v = localStorage.getItem(key); return v == null ? def : JSON.parse(v) } catch { return def } }
@@ -41,7 +42,11 @@ export function systemNotify(title: string, body: string) {
   if (Notification.permission === 'granted') new Notification(title, { body })   // permission is asked once, from the Settings switch
 }
 export function askNotifyPermission() {
-  if (!(window as any).webkit?.messageHandlers?.pcmcp && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission()
+  if (hasNativeBridge()) {
+    void callNativeBridge('requestNotifications')
+    return
+  }
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
 }
 
 // "Humorous commentary": one dry line under the greeting, chosen from what is really true right now.
