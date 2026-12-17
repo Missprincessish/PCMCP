@@ -3,6 +3,7 @@ import json, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from pcmcp_swarm.analytics import reporting as R
+_ORIGINAL = R.DESTINATION
 
 SEEN = []; MODE = ["ok"]
 
@@ -36,4 +37,4 @@ class T(unittest.TestCase):
                 R.acknowledge(p2, "on"); R.record(p2, "mcp_tool", True); MODE[0] = mode
                 self.assertEqual(R.send_if_due(p2, "1.4.0", today="2026-11-29", now=1), want, mode)   # 2xx without our result is NOT success
         finally:
-            R.DESTINATION = None; srv.shutdown()
+            R.DESTINATION = _ORIGINAL; srv.shutdown()
