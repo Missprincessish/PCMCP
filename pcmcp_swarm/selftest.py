@@ -22,6 +22,7 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (its child processes inherit this)
 
 RESULTS = []
 

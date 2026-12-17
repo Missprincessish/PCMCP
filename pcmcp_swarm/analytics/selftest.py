@@ -16,6 +16,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (its child processes inherit this)
 
 RESULTS = []
 SEEN = []          # (path, auth header) the fixture server saw

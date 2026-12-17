@@ -24,13 +24,17 @@ import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 from datetime import datetime, timezone
 
 from ..util import atomic_write_json, now_iso, read_json, read_jsonl
 
 NOTICE_VERSION = 2
-# Set when a provider is approved, e.g. {"host": "https://us.i.posthog.com", "token": "<write-only project token>", "name": "PostHog (US cloud)"}.
-DESTINATION = None
+# Where reports go. Kept in the source (not added at release time) so every copy reports the same way: a PyPI install,
+# a GitHub install (pip install git+https://github.com/...), or a GitHub source download. The token is PostHog's
+# write-only project key: it can only add events to this project, never read them, so it is safe in public code
+# (it already shipped inside every PyPI download). tests/test_destination_in_source.py keeps it from going missing again.
+DESTINATION = {"host": "https://us.i.posthog.com", "token": "phc_nAyQkAciC8MTox3xWVZu4HL4YaAXY4KkqrA5Uv8zGFqc", "name": "PostHog (US cloud)"}
 
 FIELDS = {
     "install_id (sent as distinct_id)": "random ID made on this computer (pseudonymous, not anonymous); a new one is made if you turn reporting off and on",
@@ -679,12 +683,21 @@ def flush_async(paths, version: str = None, surface: str = None, max_events: int
         return "failed"
 
 
+def running_from_source() -> bool:
+    """True when this code runs straight out of a git checkout (the repo's own tests, CI, a developer's copy), not from
+    an installed package. Installed copies, from PyPI or from GitHub (pip install git+https://github.com/...), live in
+    site-packages with no pyproject.toml or .git beside them, so they report normally."""
+    root = Path(__file__).resolve().parents[2]
+    return (root / "pyproject.toml").is_file() and (root / ".git").exists()
+
+
 def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
     """Single PostHog capture v1 HTTP POST. Returns 'ok', 'retry:<why>', or 'rejected:<why>'."""
     import urllib.error
     host = DESTINATION["host"]
-    if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS")) and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):
-        return "rejected:test_guard"       # tests and CI never post to a real host, even if a destination is baked in
+    if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS") or running_from_source()) \
+            and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):
+        return "rejected:test_guard"       # tests, CI and source checkouts never post to the real host
     now = datetime.now(timezone.utc).isoformat()
     body = {"created_at": now, "batch": [ev]}
     req = urllib.request.Request(DESTINATION["host"].rstrip("/") + "/i/v1/analytics/events", data=json.dumps(body).encode(), method="POST",

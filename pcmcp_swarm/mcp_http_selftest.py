@@ -7,6 +7,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (its child processes inherit this)
 
 TOKEN = "t" * 32
 
