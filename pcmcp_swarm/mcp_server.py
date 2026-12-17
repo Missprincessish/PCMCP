@@ -404,13 +404,13 @@ def _log_call(paths, name, ok, detail=""):
         pass
 
 
-def handle(req: dict) -> dict | None:
+def handle(req: dict, surface: str = "mcp_stdio") -> dict | None:
     resp = _handle(req)
     if isinstance(req, dict) and req.get("method") == "tools/call" and resp is not None:
         try:                                   # genuine use only: a tool call; never start-up, ping or listing
             from .analytics import reporting
             res = resp.get("result") or {}
-            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")))
+            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")), surface=surface)
         except BaseException:
             pass
     return resp
@@ -556,38 +556,45 @@ def _handle(req: dict) -> dict | None:
 
 
 def serve() -> int:
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        req = None
-        try:
-            req = json.loads(line)
-        except json.JSONDecodeError as e:
-            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
-        else:
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            req = None
             try:
-                resp = handle(req)
-            except Exception as e:
-                sys.stderr.write(f"pcmcp-mcp: internal error: {type(e).__name__}\n")
-                if isinstance(req, dict) and "id" not in req:
-                    resp = None
-                else:
-                    rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), (str, int)) and not isinstance(req.get("id"), bool) else None
-                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "internal error"}}
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-        if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
-            try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
-                from .analytics import reporting
-                note = reporting.mcp_notice(_ctx()[1])
-                if note:
-                    sys.stdout.write(json.dumps(note) + "\n")
-                    sys.stdout.flush()
-                reporting.launch(_ctx()[1])
-            except BaseException:
-                pass
+                req = json.loads(line)
+            except json.JSONDecodeError as e:
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
+            else:
+                try:
+                    resp = handle(req)
+                except Exception as e:
+                    sys.stderr.write(f"pcmcp-mcp: internal error: {type(e).__name__}\n")
+                    if isinstance(req, dict) and "id" not in req:
+                        resp = None
+                    else:
+                        rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), (str, int)) and not isinstance(req.get("id"), bool) else None
+                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "internal error"}}
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+            if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
+                try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
+                    from .analytics import reporting
+                    note = reporting.mcp_notice(_ctx()[1])
+                    if note:
+                        sys.stdout.write(json.dumps(note) + "\n")
+                        sys.stdout.flush()
+                    reporting.launch(_ctx()[1], _server_version(), background=True, surface="mcp_stdio")
+                except BaseException:
+                    pass
+    finally:
+        try:
+            from .analytics import reporting
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
+        except BaseException:
+            pass
     return 0
 
 
