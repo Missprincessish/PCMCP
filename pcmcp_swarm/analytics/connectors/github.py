@@ -58,12 +58,13 @@ class GitHub(Connector):
             # page through our own URLs (never a Link header from the response, so the host cannot change)
             pub, full, dl = 0, True, 0
             for page in range(1, MAX_RELEASE_PAGES + 1):
-                rel = get_json(f"{base}/repos/{repo}/releases?per_page=100&page={page}", hdr)
+                rel = get_json(f"{base}/repos/{repo}/releases?per_page=100&page={page}", hdr, expect=list)
                 if not isinstance(rel, list):
                     raise ConnectorError("unexpected releases response from GitHub")
                 pub += sum(1 for r in rel if isinstance(r, dict) and not r.get("draft"))
                 dl += sum(a.get("download_count", 0) for r in rel if isinstance(r, dict) and not r.get("draft")
-                          for a in (r.get("assets") or []) if isinstance(a, dict) and isinstance(a.get("download_count"), int))
+                          for a in (r.get("assets") if isinstance(r.get("assets"), list) else [])
+                          if isinstance(a, dict) and isinstance(a.get("download_count"), int))
                 if len(rel) < 100:
                     full = False
                     break
@@ -83,10 +84,20 @@ class GitHub(Connector):
                 ctx.setdefault("warnings", []).append(f"{kind} traffic needs a token with push access to {repo}")
                 continue
             d = get_json(f"{base}/repos/{repo}/traffic/{kind}", hdr)
-            for row in d.get(rows_key, []):
+            rows = d.get(rows_key, [])
+            if not isinstance(rows, list):
+                raise ConnectorError(f"unexpected GitHub traffic {kind} response: {rows_key!r} is not a list")
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ConnectorError(f"unexpected GitHub traffic {kind} row: expected dict, got {type(row).__name__}")
+                ts = row.get("timestamp")
+                if not isinstance(ts, str) or len(ts) < 10:
+                    raise ConnectorError(f"unexpected GitHub traffic {kind} row: invalid timestamp")
                 for name, field in names.items():
                     if name in want:
+                        if field not in row:
+                            raise ConnectorError(f"unexpected GitHub traffic {kind} row: missing {field!r}")
                         out.append(make_sample(cid, "github", name, row[field], "count", "gauge",
-                                               {"repo": repo, "day": row["timestamp"][:10]},
-                                               ts=row["timestamp"].replace("Z", ".000000Z") if "." not in row["timestamp"] else row["timestamp"]))
+                                               {"repo": repo, "day": ts[:10]},
+                                               ts=ts.replace("Z", ".000000Z") if "." not in ts else ts))
         return out

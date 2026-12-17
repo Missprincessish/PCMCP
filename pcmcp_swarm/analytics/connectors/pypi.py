@@ -40,10 +40,20 @@ class PyPI(Connector):
             if metric not in selected:
                 continue
             d = get_json(f"{base}/api/packages/{pkg}/overall?mirrors={flag}")
-            for row in d.get("data", []):
+            rows = d.get("data", [])
+            if not isinstance(rows, list):
+                raise ConnectorError("unexpected PyPI response: 'data' is not a list")
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ConnectorError(f"unexpected PyPI response row: expected dict, got {type(row).__name__}")
                 cat = row.get("category")
                 if cat not in ("with_mirrors", "without_mirrors"):
                     continue
+                day = row.get("date")
+                if not isinstance(day, str) or not day:
+                    raise ConnectorError("unexpected PyPI response row: invalid 'date'")
+                if "downloads" not in row:
+                    raise ConnectorError("unexpected PyPI response row: missing 'downloads'")
                 out.append(make_sample(conn["id"], "pypi", metric, row["downloads"], "downloads", "gauge",
-                                       {"package": pkg, "day": row["date"]}, ts=row["date"] + "T00:00:00.000000Z"))
+                                       {"package": pkg, "day": day}, ts=day + "T00:00:00.000000Z"))
         return out

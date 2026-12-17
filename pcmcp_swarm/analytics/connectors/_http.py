@@ -32,7 +32,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def get_json(url: str, headers: dict | None = None, timeout: int = 20):
+def _parse_json(raw: bytes, expect):
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ConnectorError("response was not JSON") from None
+    if expect is not None and not isinstance(data, expect):
+        want = expect.__name__ if isinstance(expect, type) else str(expect)
+        raise ConnectorError(f"unexpected JSON response type: expected {want}, got {type(data).__name__}")
+    return data
+
+
+def get_json(url: str, headers: dict | None = None, timeout: int = 20, expect=dict):
     u = urllib.parse.urlparse(url)
     if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost")):
         raise ConnectorError("only https:// URLs are allowed (http:// only for localhost)")
@@ -48,13 +59,10 @@ def get_json(url: str, headers: dict | None = None, timeout: int = 20):
         raise ConnectorError(f"could not reach {u.hostname}: {type(e).__name__}") from None
     if len(raw) > MAX_BYTES:
         raise ConnectorError("response too large")
-    try:
-        return json.loads(raw)
-    except ValueError:
-        raise ConnectorError("response was not JSON") from None
+    return _parse_json(raw, expect)
 
 
-def post_json(url: str, body: dict, headers: dict | None = None, timeout: int = 30):
+def post_json(url: str, body: dict, headers: dict | None = None, timeout: int = 30, expect=dict):
     """Tiny JSON POST helper with the same rules as get_json (https only, no redirects, size cap)."""
     u = urllib.parse.urlparse(url)
     if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost")):
@@ -70,7 +78,4 @@ def post_json(url: str, body: dict, headers: dict | None = None, timeout: int = 
         raise ConnectorError(f"could not reach {u.hostname}: {type(e).__name__}") from None
     if len(raw) > MAX_BYTES:
         raise ConnectorError("response too large")
-    try:
-        return json.loads(raw)
-    except ValueError:
-        raise ConnectorError("response was not JSON") from None
+    return _parse_json(raw, expect)

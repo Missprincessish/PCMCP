@@ -6,7 +6,6 @@ import re
 
 from . import connectors
 from .connectors import ConnectorError
-from .schema import MetricError
 from .core import Core, observation
 from .store import Store, DEFAULT_RETENTION_DAYS
 from ..secret_store import get_secret
@@ -156,45 +155,47 @@ class Engine:
     def collect(self, cid=None) -> list:
         d = self._load()
         results = []
-        for c in d["connections"].values():
-            if cid and c["id"] != cid:
-                continue
-            if not c["enabled"] or not c["metrics"]:
-                results.append({"connection": c["id"], "status": "skipped", "detail": "disabled or no metrics selected", "samples": 0})
-                continue
-            secret, ctx = None, {}
-            try:
-                ctx = {"cfg": self.cfg, "paths": self.paths}
-                if c.get("secret"):
-                    secret = get_secret(c["secret"])
-                    ctx["secret"] = secret
-                if c.get("env_secrets"):
-                    ctx["env_secrets"] = {k: get_secret(v) for k, v in c["env_secrets"].items()}
-                self.core.redact = [secret, *ctx.get("env_secrets", {}).values()]
-                con = connectors.get(c["type"])
-                if con.kind == "state":
-                    obs, complete = con.observe(c, ctx)
-                    st = self.core.ingest(c["id"], obs, complete)
-                    n = st["observed"] + (self.store.add(ctx["samples"]) if ctx.get("samples") else 0)
-                else:
-                    samples = con.collect(c, c["metrics"], ctx)
-                    n = self.store.add(samples)
-                    self.core.ingest(c["id"], [observation(_entity(x), {"value": x["value"]}, x["ts"], "metric") for x in samples])
-                status, detail = "ok", ""
-                if ctx.get("warnings"):
-                    if n == 0:
-                        raise ConnectorError("; ".join(ctx["warnings"]))
-                    status, detail = "partial", "; ".join(ctx["warnings"])
-            except (ConnectorError, MetricError, RuntimeError, KeyError, ValueError, OSError) as e:
-                n, status, detail = 0, "error", f"{type(e).__name__}: {e}"
-                for sec in [secret, *(ctx.get("env_secrets") or {}).values()]:
-                    if sec:
-                        detail = detail.replace(sec, "***")
-            if status == "error":
-                self.core.source_failed(c["id"], detail)
-            c["last_collected"], c["last_status"] = now_iso(), (status if not detail else f"{status}: {detail[:400]}")
-            results.append({"connection": c["id"], "status": status, "detail": detail[:400], "samples": n})
-        self._save(d)
+        try:
+            for c in d["connections"].values():
+                if cid and c["id"] != cid:
+                    continue
+                if not c["enabled"] or not c["metrics"]:
+                    results.append({"connection": c["id"], "status": "skipped", "detail": "disabled or no metrics selected", "samples": 0})
+                    continue
+                secret, ctx = None, {}
+                try:
+                    ctx = {"cfg": self.cfg, "paths": self.paths}
+                    if c.get("secret"):
+                        secret = get_secret(c["secret"])
+                        ctx["secret"] = secret
+                    if c.get("env_secrets"):
+                        ctx["env_secrets"] = {k: get_secret(v) for k, v in c["env_secrets"].items()}
+                    self.core.redact = [secret, *ctx.get("env_secrets", {}).values()]
+                    con = connectors.get(c["type"])
+                    if con.kind == "state":
+                        obs, complete = con.observe(c, ctx)
+                        st = self.core.ingest(c["id"], obs, complete)
+                        n = st["observed"] + (self.store.add(ctx["samples"]) if ctx.get("samples") else 0)
+                    else:
+                        samples = con.collect(c, c["metrics"], ctx)
+                        n = self.store.add(samples)
+                        self.core.ingest(c["id"], [observation(_entity(x), {"value": x["value"]}, x["ts"], "metric") for x in samples])
+                    status, detail = "ok", ""
+                    if ctx.get("warnings"):
+                        if n == 0:
+                            raise ConnectorError("; ".join(ctx["warnings"]))
+                        status, detail = "partial", "; ".join(ctx["warnings"])
+                except Exception as e:
+                    n, status, detail = 0, "error", f"{type(e).__name__}: {e}"
+                    for sec in [secret, *(ctx.get("env_secrets") or {}).values()]:
+                        if sec:
+                            detail = detail.replace(sec, "***")
+                if status == "error":
+                    self.core.source_failed(c["id"], detail)
+                c["last_collected"], c["last_status"] = now_iso(), (status if not detail else f"{status}: {detail[:400]}")
+                results.append({"connection": c["id"], "status": status, "detail": detail[:400], "samples": n})
+        finally:
+            self._save(d)
         self.store.prune(self.cfg.get("analytics", {}).get("retention_days", DEFAULT_RETENTION_DAYS))
         return results
 

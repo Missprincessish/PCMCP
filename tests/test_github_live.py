@@ -26,7 +26,7 @@ class T(unittest.TestCase):
         self.assertEqual(got["github.forks"], float(d["forks_count"]))
         self.assertEqual(got["github.open_issues"], float(d["open_issues_count"]))
         self.assertEqual(got["github.watchers"], float(d["subscribers_count"]))
-        rel = get_json(f"https://api.github.com/repos/{REPO}/releases?per_page=100", {"X-GitHub-Api-Version": "2022-11-28"})
+        rel = get_json(f"https://api.github.com/repos/{REPO}/releases?per_page=100", {"X-GitHub-Api-Version": "2022-11-28"}, expect=list)
         pub = [r for r in rel if not r.get("draft")]
         self.assertLess(len(rel), 100, "single page assumed; extend the check if the repo ever passes 100 releases")
         self.assertEqual(got["github.releases"], float(len(pub)))
