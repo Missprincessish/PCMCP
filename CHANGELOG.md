@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.2 - 2026-12-17
+Smaller download on Linux and Windows.
+- The Mac app (the PCMCP program and its icon, about 1.5 MB) now comes only in the Mac download. pip picks the right one by itself, for new installs and for "Update now".
+- The app's source code and build script are no longer installed at all (they stay in the GitHub repo).
+- If a Mac somehow ends up with the non-Mac download, `pcmcp app` tells you the exact command to get the Mac one.
+
+Also in this release (merged since 1.5.0):
+- Dashboard: visual, layout and UX fixes; works on narrower windows with collapsible side panels; dialogs and switches work from the keyboard; better text contrast (checked automatically on every change).
+- MCP server: newer protocol version negotiation, checks bad requests instead of crashing on them.
+- Windows fixes for archive, Drive, folder watching and screenshots.
+- Bots: safer handling of same-file moves, case-only renames and folder name collisions; faster, safer log writes.
+
 ## 1.5.1 - 2026-12-17
 Fix: on a fresh install, the first usage report now gets sent even on a slow connection.
 - Before, the first report gave up after 3 seconds and then waited 10 minutes to try again, so it showed "queued, not sent".
