@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import check_pools, drive_cfg, inventory as inv_mod, owner, planfile, runs, swarm
+from . import check_pools, drive_cfg, inventory as inv_mod, load_folder_map, owner, planfile, runs, swarm
 from .api import DriveClient, authorize
 from .. import config as config_mod
 from ..util import append_jsonl, now_iso, read_json, read_jsonl
@@ -31,10 +31,7 @@ def _setup(args, mode, need_run=True, new_run=False, extra=None):
 
 
 def _fmap(d):
-    fm = read_json(Path(d["folder_map"]).expanduser())
-    if not fm:
-        raise FileNotFoundError(f"folder map missing: {d['folder_map']}")
-    return fm
+    return load_folder_map(d)
 
 
 def _inv(run_dir):

@@ -10,39 +10,126 @@ in the run evidence, so a swapped key is visible. Closing that fully needs a sep
 """
 from __future__ import annotations
 
-import os
-import subprocess
-from pathlib import Path
-
 import json
+import os
 import re
+import subprocess
+import sys
+from pathlib import Path, PureWindowsPath
 
 from ..util import canonical_json, now_iso, read_json
 
 NAMESPACE = "pcmcp-drive-approval"
 IDENTITY = "pcmcp-owner"
-# TRUST ANCHOR: a root-owned file at a FIXED path (not configurable). Angie writes it once with sudo.
-# A process running as her user without her Mac password cannot change it, and --config cannot move it.
-PIN_PATH = Path("/Library/Application Support/PCMCP/owner_key.pin")
+
+# Fixed OS system pin paths. Never configurable via --config or environment variables.
+_MACOS_PIN_PATH = Path("/Library/Application Support/PCMCP/owner_key.pin")
+_LINUX_PIN_PATH = Path("/etc/pcmcp/owner_key.pin")
+_WINDOWS_PIN_PATH_STR = r"C:\ProgramData\PCMCP\owner_key.pin"
+
+_WINDOWS_ADMIN_PRINCIPALS = frozenset({
+    r"NT AUTHORITY\SYSTEM",
+    "SYSTEM",
+    r"BUILTIN\ADMINISTRATORS",
+    "ADMINISTRATORS",
+    r"NT SERVICE\TRUSTEDINSTALLER",
+})
+_WINDOWS_INHERIT_FLAGS = frozenset({"I", "OI", "CI", "IO", "NP"})
+_WINDOWS_READONLY_PERMS = frozenset({"R", "RX", "GR", "GE", "RD", "REA", "RA", "X", "RC", "S", "N"})
+_ICACLS_ACE_RE = re.compile(r"^(.+?):((?:\([^()]+\))+)$")
+_ICACLS_SUMMARY_RE = re.compile(
+    r"(?i)^Successfully processed\s+\d+\s+files;\s+Failed processing\s+(\d+)\s+files"
+)
 
 
-def pin_location(dcfg: dict) -> tuple:
-    """(path, must_be_root_owned). Production always uses the fixed root-owned pin; nothing in the
+def _default_pin_path(platform: str | None = None):
+    plat = (platform or sys.platform).lower()
+    if plat == "darwin":
+        return _MACOS_PIN_PATH
+    if plat in ("win32", "cygwin", "msys"):
+        return Path(_WINDOWS_PIN_PATH_STR) if os.name == "nt" else PureWindowsPath(_WINDOWS_PIN_PATH_STR)
+    return _LINUX_PIN_PATH
+
+
+# TRUST ANCHOR: a privileged system file at a FIXED path (not configurable).
+PIN_PATH = _default_pin_path()
+
+
+def pin_location(dcfg: dict | None = None) -> tuple:
+    """(path, must_be_privileged). Production always uses the fixed OS system pin; nothing in the
     environment or config can redirect it. (Only `drive/_testentry.py`, which refuses any config but
     the loopback fake Drive, replaces this function for the offline selftest.)"""
-    return PIN_PATH, True
+    return _default_pin_path(), True
 
 
-def read_pin(dcfg: dict) -> str:
-    path, need_root = pin_location(dcfg)
+def _verify_windows_acl(target) -> None:
+    """Fail-closed Windows ACL verification via stdlib subprocess calling icacls."""
+    target_str = str(target)
+    try:
+        r = subprocess.run(["icacls", target_str], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PermissionError(f"unable to verify Windows ACL on {target_str} via icacls: {exc}") from exc
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout or "").strip()
+        raise PermissionError(f"icacls failed for {target_str} (exit {r.returncode}): {detail}")
+
+    saw_admin = False
+    ace_count = 0
+    for raw_line in r.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        summary = _ICACLS_SUMMARY_RE.match(line)
+        if summary:
+            if int(summary.group(1)) != 0:
+                raise PermissionError(f"icacls reported failed processing on {target_str}")
+            continue
+        if line.lower().startswith(target_str.lower()):
+            rest = line[len(target_str):].strip()
+            if not rest:
+                continue
+            line = rest
+        m = _ICACLS_ACE_RE.fullmatch(line)
+        if not m:
+            raise PermissionError(f"unrecognized icacls ACL entry on {target_str}: {line!r}")
+        principal = m.group(1).strip()
+        perm_groups = re.findall(r"\(([^()]+)\)", m.group(2))
+        tokens = [tok.strip().upper() for grp in perm_groups for tok in grp.split(",") if tok.strip()]
+        if not tokens:
+            raise PermissionError(f"empty icacls permission entry on {target_str}: {line!r}")
+        ace_count += 1
+        if "DENY" in tokens:
+            continue
+        effective = [tok for tok in tokens if tok not in _WINDOWS_INHERIT_FLAGS]
+        if not effective:
+            raise PermissionError(f"unrecognized icacls permissions on {target_str}: {line!r}")
+        if principal.upper() in _WINDOWS_ADMIN_PRINCIPALS:
+            saw_admin = True
+            continue
+        non_readonly = [tok for tok in effective if tok not in _WINDOWS_READONLY_PERMS]
+        if non_readonly:
+            raise PermissionError(
+                f"{target_str} grants non-admin write/privileged permissions to {principal} ({','.join(non_readonly)}); refusing to trust the pin"
+            )
+
+    if ace_count == 0 or not saw_admin:
+        raise PermissionError(f"icacls could not confirm administrator-only write ACLs on {target_str}; refusing to trust the pin")
+
+
+def read_pin(dcfg: dict | None = None) -> str:
+    path, need_privileged = pin_location(dcfg)
     if not path.exists():
-        raise FileNotFoundError(f"owner key pin missing at {path}; Angie runs the sudo command printed by `drive owner-setup`")
-    if need_root:
-        for target in (path, path.parent):
-            st = target.stat()
-            if st.st_uid != 0 or st.st_mode & 0o022:
-                raise PermissionError(f"{target} must be owned by root and not group/world-writable; refusing to trust the pin")
-    pin = path.read_text().strip()
+        raise FileNotFoundError(f"owner key pin missing at {path}; run the elevation command printed by `drive owner-setup`")
+    if need_privileged:
+        if sys.platform.lower() in ("win32", "cygwin", "msys"):
+            for target in (path, path.parent):
+                _verify_windows_acl(target)
+        else:
+            for target in (path, path.parent):
+                st = target.stat()
+                if st.st_uid != 0 or st.st_mode & 0o022:
+                    raise PermissionError(f"{target} must be owned by root and not group/world-writable; refusing to trust the pin")
+    pin = path.read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"SHA256:[A-Za-z0-9+/=]+", pin):
         raise ValueError(f"owner key pin at {path} is not a SHA256 key fingerprint")
     return pin
@@ -82,8 +169,34 @@ def has_passphrase(dcfg: dict) -> bool:
     return _ssh(["-y", "-P", "", "-f", str(key)]).returncode != 0
 
 
+def pin_instructions(fp: str, platform: str | None = None) -> str:
+    plat = (platform or sys.platform).lower()
+    pin_path = _default_pin_path(plat)
+    d = pin_path.parent
+    if plat == "darwin":
+        return (
+            "\nNow pin this key so nothing running as your user can swap it (asks for your Mac password):\n"
+            f'  sudo mkdir -p "{d}" && echo "{fp}" | sudo tee "{pin_path}" >/dev/null && sudo chown -R root:wheel "{d}" && sudo chmod 755 "{d}" && sudo chmod 644 "{pin_path}"\n'
+            "Do NOT add this key to ssh-agent or the macOS keychain."
+        )
+    if plat in ("win32", "cygwin", "msys"):
+        return (
+            "\nNow pin this key from an Administrator PowerShell or Command Prompt so non-admin processes cannot swap it:\n"
+            f'  mkdir "{d}"\n'
+            f'  echo {fp}> "{pin_path}"\n'
+            f'  icacls "{d}" /inheritance:r /grant:r "NT AUTHORITY\\SYSTEM:(OI)(CI)F" "BUILTIN\\Administrators:(OI)(CI)F" "BUILTIN\\Users:(OI)(CI)RX"\n'
+            f'  icacls "{pin_path}" /inheritance:r /grant:r "NT AUTHORITY\\SYSTEM:F" "BUILTIN\\Administrators:F" "BUILTIN\\Users:R"\n'
+            "Do NOT add this key to ssh-agent."
+        )
+    return (
+        "\nNow pin this key so nothing running as your user can swap it (asks for your sudo password):\n"
+        f'  sudo mkdir -p "{d}" && echo "{fp}" | sudo tee "{pin_path}" >/dev/null && sudo chown -R root:root "{d}" && sudo chmod 755 "{d}" && sudo chmod 644 "{pin_path}"\n'
+        "Do NOT add this key to ssh-agent."
+    )
+
+
 def setup(dcfg: dict) -> str:
-    """OWNER, once: create the passphrase-protected key (ssh-keygen asks Angie for the passphrase)."""
+    """OWNER, once: create the passphrase-protected key (ssh-keygen asks the owner for the passphrase)."""
     key, _ = paths(dcfg)
     if key.exists():
         raise ValueError(f"owner key already exists at {key} (fingerprint {fingerprint(dcfg)})")
@@ -95,10 +208,7 @@ def setup(dcfg: dict) -> str:
         raise RuntimeError(f"the owner key at {key} has NO passphrase, so it protects nothing. Move it aside and run setup again with a passphrase.")
     write_allowed_signers(dcfg)
     fp = fingerprint(dcfg)
-    d = PIN_PATH.parent
-    print("\nNow pin this key so nothing running as your user can swap it (asks for your Mac password):\n"
-          f'  sudo mkdir -p "{d}" && echo "{fp}" | sudo tee "{PIN_PATH}" >/dev/null && sudo chown -R root:wheel "{d}" && sudo chmod 755 "{d}" && sudo chmod 644 "{PIN_PATH}"\n'
-          "Do NOT add this key to ssh-agent or the macOS keychain.")
+    print(pin_instructions(fp))
     return fp
 
 
