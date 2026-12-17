@@ -65,7 +65,7 @@ def defaults(base: Path) -> dict:
             "uncategorized": "Other",
             "ignore_names": [".DS_Store", "desktop.ini", "Thumbs.db", "Icon\r"],
         },
-        # Analytics: local-first. Telemetry is OFF and has no destination; see analytics/telemetry.py.
+        # Analytics: local readings stay on disk. Release builds send daily PostHog usage reports by default after a first-run notice unless disabled (DO_NOT_TRACK=1, PCMCP_TELEMETRY=0, or `pcmcp analytics reporting off`); see analytics/reporting.py.
         "analytics": {"retention_days": 90, "telemetry": {"enabled": False}},
         "fleet": {"A": 1, "B": 4, "C": 1, "E": 1, "S": 1},
         "screenshot": {"requires_owner_approval": True},

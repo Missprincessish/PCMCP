@@ -6,7 +6,7 @@ No new collector and no network call: it only summarises stored samples. Rules k
 - GitHub clones/views are not downloads or installs, and they only exist if the owner stored a token.
 - Totals say how many days they cover. pypistats keeps about 180 days, so a total is "since we started storing",
   not "all time", unless the owner says otherwise.
-- Telemetry is not part of this report. Nothing here is a count of users or installations.
+- Usage reporting is separate and not part of this report. Nothing here is a count of users or installations.
 """
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def build(engine, today=None) -> dict:
         "PyPI headline = downloads WITH mirrors. Downloads are download events, not unique users or installations.",
         "GitHub clones and views are not downloads. GitHub does not report source-archive downloads. Clones need your own token.",
         "Totals cover only the days stored here (pypistats keeps about 180 days), not necessarily all time.",
-        "Telemetry is off and is not part of this report."]
+        "Local analytics stay on disk and are not sent by this report; release builds send daily PostHog usage reports by default unless disabled (`pcmcp analytics reporting status`, `pcmcp analytics reporting off`, or DO_NOT_TRACK=1)."]
     return out
 
 
