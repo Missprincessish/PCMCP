@@ -263,7 +263,7 @@ def cmd_reporting(args):
             reporting.acknowledge(paths, args.action)
         except reporting.LockBusy:
             print("Another PCMCP process is changing reporting right now. Try again in a moment."); raise SystemExit(1)
-        print("Usage reporting is now %s." % args.action.upper() + (" Nothing was sent. No destination is configured in this build." if args.action == "on" and not reporting.DESTINATION else ""))
+        print(f"Usage reporting is now {args.action.upper()}." + (" Nothing was sent. No destination is configured in this build." if args.action == "on" and not reporting.DESTINATION else ""))
         return
     if args.action == "preview":
         if not reporting.active(paths):

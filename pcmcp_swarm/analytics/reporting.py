@@ -253,7 +253,7 @@ def notice_text() -> str:
         return NOTICE_TEXT
     old = "The service that receives it also sees"
     assert old in NOTICE_TEXT
-    return NOTICE_TEXT.replace(old, "Reports go to %s, a service the PCMCP developer uses to count usage. It also sees" % receiver_name())
+    return NOTICE_TEXT.replace(old, f"Reports go to {receiver_name()}, a service the PCMCP developer uses to count usage. It also sees")
 
 
 def no_dest_note() -> str:
@@ -352,7 +352,7 @@ def mcp_notice(paths, err=None):
     if not _notice_needed(paths):
         return None
     err = err or sys.stderr
-    text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if live_destination() else " This build has no reporting destination yet, so nothing is sent.")
+    text = MCP_NOTICE + (f" Reports go to {receiver_name()}." if live_destination() else " This build has no reporting destination yet, so nothing is sent.")
     try:
         err.write(text + "\n"); err.flush()
     except Exception:
@@ -400,13 +400,13 @@ def _uuid7() -> str:
     ms = int(time.time() * 1000) & ((1 << 48) - 1)
     r = secrets.randbits(74)
     n = (ms << 80) | (0x7 << 76) | ((r >> 62) << 64) | (0x2 << 62) | (r & ((1 << 62) - 1))
-    h = "%032x" % n
-    return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+    h = f"{n:032x}"
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
 
 
 def _first_props(version, surface: str = None):
     o = install_origin()
-    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
+    props = {"pcmcp_version": str(version), "python_minor": f"{sys.version_info[0]:d}.{sys.version_info[1]:d}", "os_family": platform.system(),
              "installer": o["installer"], "install_source": o["install_source"], "$geoip_disable": True, "$lib": "pcmcp-reporting"}
     surf = _clean_surface(surface)
     if surf:
@@ -415,7 +415,7 @@ def _first_props(version, surface: str = None):
 
 
 def _props(version, counts, surface: str = None):
-    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
+    props = {"pcmcp_version": str(version), "python_minor": f"{sys.version_info[0]:d}.{sys.version_info[1]:d}", "os_family": platform.system(),
              "command_counts": dict(counts["commands"]), "ok": int(counts["ok"]), "error": int(counts["error"]),
              "$geoip_disable": True, "$lib": "pcmcp-reporting"}
     surf = _clean_surface(surface or counts.get("surface"))
@@ -451,7 +451,7 @@ def install_origin() -> dict:
                 from urllib.parse import urlparse
                 host = (urlparse(url).hostname or "").lower()
                 kind = "vcs" if "vcs_info" in j else "archive"
-                source = "direct_%s:%s" % (kind, host if host in _URL_HOSTS else "other_host")
+                source = f"direct_{kind}:{host if host in _URL_HOSTS else 'other_host'}"
     except Exception:
         installer, source = "unknown", "not_installed_or_unreadable"
     return {"installer": installer, "install_source": source}
@@ -730,9 +730,9 @@ def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
         with urllib.request.urlopen(req, timeout=req_timeout) as r:
             data = json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
-        return ("retry:http_%d" % e.code) if e.code in (404, 408, 429, 500, 502, 503, 504) else ("rejected:http_%d" % e.code)
+        return f"retry:http_{e.code:d}" if e.code in (404, 408, 429, 500, 502, 503, 504) else f"rejected:http_{e.code:d}"
     except Exception as e:
-        return "retry:%s" % type(e).__name__[:30]
+        return f"retry:{type(e).__name__[:30]}"
     res = (data.get("results") or {}).get(ev["uuid"].lower())
     if res is None:
         return "rejected:no_result"            # a 2xx without our result is not proof of storage

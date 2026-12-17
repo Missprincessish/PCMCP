@@ -461,7 +461,7 @@ def cmd_fake_server(args):
     test = seed_demo(fake, args.seed)
     url = fake.start(args.port)
     print(f"fake Drive at {url}  (test folder id {test}; {len(fake.files)} items)")
-    print('point the swarm at it with config: {"drive": {"api_base": "%s", "auth": "none"}}' % url)
+    print(f'point the swarm at it with config: {{"drive": {{"api_base": "{url}", "auth": "none"}}}}')
     try:
         while True:
             time.sleep(3600)

@@ -59,7 +59,7 @@ class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.base = "http://127.0.0.1:%d" % cls.srv.server_port
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port:d}"
 
     @classmethod
     def tearDownClass(cls):
