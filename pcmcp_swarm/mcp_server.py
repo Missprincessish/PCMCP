@@ -31,7 +31,7 @@ from . import registry as reg_mod
 from . import runner, scanner
 from .util import atomic_write_json, is_within, now_iso, read_json, read_jsonl
 
-SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
+SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 
 TOOLS = [
     {
@@ -354,13 +354,13 @@ def _log_call(paths, name, ok, detail=""):
         pass
 
 
-def handle(req: dict) -> dict | None:
+def handle(req: dict, surface: str = "mcp_stdio") -> dict | None:
     resp = _handle(req)
     if isinstance(req, dict) and req.get("method") == "tools/call" and resp is not None:
         try:                                   # genuine use only: a tool call; never start-up, ping or listing
             from .analytics import reporting
             res = resp.get("result") or {}
-            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")))
+            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")), surface=surface)
         except BaseException:
             pass
     return resp
@@ -394,12 +394,19 @@ def _initialize_instructions() -> str:
 
 
 def _handle(req: dict) -> dict | None:
-    method, rid = req.get("method"), req.get("id")
+    if not isinstance(req, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected JSON object"}}
     if "id" not in req:                       # notification: no response, ever
         return None
+    method, rid = req.get("method"), req.get("id")
+    if not isinstance(method, str):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "invalid request: method must be a string"}}
     if method == "initialize":
-        want = req.get("params", {}).get("protocolVersion", "")
-        version = want if want in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
+        params = req.get("params", {})
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        want = params.get("protocolVersion", "")
+        version = want if want in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[-1]
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False},
@@ -434,7 +441,10 @@ def _handle(req: dict) -> dict | None:
                               "description": "The most recently saved plan, rendered.", "mimeType": "text/plain"})
         return {"jsonrpc": "2.0", "id": rid, "result": {"resources": resources}}
     if method == "resources/read":
-        uri = req.get("params", {}).get("uri", "")
+        params = req.get("params", {})
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        uri = params.get("uri", "")
         _, paths = _ctx()
         try:
             if uri == "pcmcp://registry":
@@ -478,7 +488,15 @@ def _handle(req: dict) -> dict | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {"contents": [{"uri": uri, "mimeType": "text/plain", "text": text}]}}
     if method == "tools/call":
         params = req.get("params", {})
-        name, args = params.get("name"), params.get("arguments") or {}
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        name = params.get("name")
+        if not isinstance(name, str):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: tool name must be a string"}}
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: arguments must be an object"}}
+        args = raw_args if raw_args is not None else {}
         fn, required = HANDLERS.get(name, (None, ()))
         if fn is None:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool: {name}"}}
@@ -510,28 +528,44 @@ def _handle(req: dict) -> dict | None:
 
 
 def serve() -> int:
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            req = None
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError as e:
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
+            else:
+                try:
+                    resp = handle(req)
+                except Exception as e:
+                    sys.stderr.write(f"pcmcp-mcp: internal error: {type(e).__name__}\n")
+                    if isinstance(req, dict) and "id" not in req:
+                        resp = None
+                    else:
+                        rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), (str, int)) and not isinstance(req.get("id"), bool) else None
+                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "internal error"}}
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+            if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
+                try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
+                    from .analytics import reporting
+                    paths = _ctx()[1]
+                    reporting.mcp_notice(paths, out=sys.stdout)
+                    if reporting.active(paths):
+                        reporting.launch(paths, _server_version(), background=True, surface="mcp_stdio")
+                except BaseException:
+                    pass
+    finally:
         try:
-            req = json.loads(line)
-        except json.JSONDecodeError as e:
-            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
-        else:
-            resp = handle(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-        if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
-            try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
-                from .analytics import reporting
-                paths = _ctx()[1]
-                reporting.mcp_notice(paths, out=sys.stdout)
-                if reporting.active(paths):
-                    reporting.launch(paths)
-            except BaseException:
-                pass
+            from .analytics import reporting
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
+        except BaseException:
+            pass
     return 0
 
 

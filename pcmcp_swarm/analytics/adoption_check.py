@@ -145,12 +145,21 @@ def main() -> int:
               and "events" in pj and "Nothing is transmitted" not in pv.stdout and "would_send" not in pj,
               f"stdout={pv.stdout[:200]} stderr={pv.stderr[:200]}")
         # static: which analytics modules import network clients at all
-        net = re.compile(r"urllib\.request|http\.client|import requests|socket\.create_connection|smtplib|ftplib")
-        users = sorted(p.name for p in HERE.rglob("*.py") if net.search(p.read_text()) and not p.name.endswith("_check.py") and p.name not in ("selftest.py", "adoption_check.py", "click_check.py", "frontend_check.py", "browser_check.py"))
+        net = re.compile(r"http\.client|import requests|socket\.create_connection|smtplib|ftplib")
+        def _uses_network_client(text: str) -> bool:
+            if net.search(text):
+                return True
+            if "urllib.request" not in text:
+                return False
+            # url2pathname is a pure file:// path helper (used by filewatch.py on Windows), not a network client
+            attrs = set(re.findall(r"urllib\.request\.(\w+)", text))
+            from_imports = re.findall(r"from\s+urllib\.request\s+import\s+([^\n]+)", text)
+            return bool(from_imports) or not attrs or attrs != {"url2pathname"}
+        users = sorted(p.name for p in HERE.rglob("*.py") if _uses_network_client(p.read_text()) and not p.name.endswith("_check.py") and p.name not in ("selftest.py", "adoption_check.py", "click_check.py", "frontend_check.py", "browser_check.py"))
         check("only _http.py (connectors), api.py (loopback health), and reporting.py (usage reporting) import network clients",
               users == ["_http.py", "api.py", "reporting.py"], str(users))
         tele = (HERE / "telemetry.py").read_text()
-        check("telemetry module has no network code at all", not net.search(tele) and "socket" not in tele)
+        check("telemetry module has no network code at all", not _uses_network_client(tele) and "socket" not in tele)
     finally:
         srv.shutdown()
         shutil.rmtree(tmp, ignore_errors=True)
