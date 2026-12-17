@@ -38,7 +38,9 @@ class GmailImap(DoorbellChannel):
     def poll(self):
         password = get_secret(self.g["secret"], account=self.g["account"])
         rings = []
-        m = self.imap_factory(self.g["host"])
+        raw_timeout = self.g.get("timeout_seconds")
+        timeout = 30.0 if raw_timeout is None else float(raw_timeout)
+        m = self.imap_factory(self.g["host"], timeout=timeout)
         try:
             m.login(self.g["account"], password)
             typ, _ = m.select(f'"{self.g["label"]}"')

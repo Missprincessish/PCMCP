@@ -34,6 +34,7 @@ def defaults(base: Path) -> dict:
                 "account": "",                    # DEDICATED doorbell account, never the main one
                 "label": "PCMCP-Doorbell",
                 "allowed_senders": [],            # empty = any sender may ring (still only a ring)
+                "timeout_seconds": 30,            # socket timeout for IMAP connect/commands
                 "secret": {"type": "keychain", "service": "pcmcp-doorbell-imap"},
             },
         },
