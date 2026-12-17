@@ -99,8 +99,12 @@ def defaults(base: Path) -> dict:
 
 
 def _merge(base: dict, over: dict) -> dict:
+    if over is None:
+        return copy.deepcopy(base)
+    if not isinstance(over, dict):
+        raise ValueError(f"config override must be a JSON object, got {type(over).__name__}")
     out = copy.deepcopy(base)
-    for k, v in (over or {}).items():
+    for k, v in over.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)
         else:
@@ -114,8 +118,11 @@ def config_path(explicit: str | None = None) -> Path:
 
 def load(explicit: str | None = None) -> dict:
     cp = config_path(explicit)
-    cfg = _merge(defaults(cp.parent), read_json(cp, {}) or {})
-    cfg["_path"] = str(config_path(explicit))
+    raw = read_json(cp, {})
+    if not isinstance(raw, dict):
+        raise ValueError(f"config file {cp} must contain a JSON object")
+    cfg = _merge(defaults(cp.parent), raw)
+    cfg["_path"] = str(cp)
     return cfg
 
 
