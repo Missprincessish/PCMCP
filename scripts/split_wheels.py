@@ -7,18 +7,23 @@ Linux and Windows is dead weight, so the release publishes:
   pcmcp-X-py3-none-macosx_12_0_universal2.whl   everything, app included (pip picks this on a Mac, Intel or Apple chip)
   pcmcp-X-py3-none-any.whl                      the same package without app/bin/ (every other system)
 pip always prefers the more specific Mac wheel on a Mac, so new installs and the dashboard's "Update now" both get the
-right one. Standard library only; RECORD is rewritten so pip's hash checks pass.
+right one. The source download (sdist) is stripped of app/bin/ too: it is a prebuilt program, not source, and anyone who
+builds from source gets `pcmcp app`'s message pointing at the Mac download. Standard library only; each wheel's RECORD is
+regenerated so it matches the files it actually contains.
 """
 from __future__ import annotations
 
 import base64
+import io
 import hashlib
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
 MAC_ONLY = "pcmcp_swarm/app/bin/"
 MAC_TAG = "py3-none-macosx_12_0_universal2"
+MAC_FILES = ("PCMCP", "AppIcon.icns")
 
 
 def _hash(data: bytes) -> str:
@@ -58,8 +63,9 @@ def split(dist: Path) -> tuple[Path, Path]:
     mac_path = src_path.with_name(src_path.name.replace("py3-none-any", MAC_TAG))
     slim_tmp = src_path.with_name(src_path.name + ".slim")
     with zipfile.ZipFile(src_path) as src:
-        if not any(n.startswith(MAC_ONLY) for n in src.namelist()):
-            raise SystemExit(f"{src_path.name} has no {MAC_ONLY}: build the Mac app first (pcmcp_swarm/app/build.sh)")
+        missing = [MAC_ONLY + f for f in MAC_FILES if MAC_ONLY + f not in src.namelist()]
+        if missing:
+            raise SystemExit(f"{src_path.name} is missing {missing}: build the Mac app first (pcmcp_swarm/app/build.sh)")
         wheel_meta = next(n for n in src.namelist() if n.endswith(".dist-info/WHEEL"))
         meta = src.read(wheel_meta).decode()
         if meta.count("Tag: py3-none-any") != 1:
@@ -70,7 +76,32 @@ def split(dist: Path) -> tuple[Path, Path]:
     return mac_path, src_path
 
 
+def strip_sdist(dist: Path) -> Path:
+    """Remove app/bin/ (and its lines in SOURCES.txt) from the source download, keeping everything else byte for byte."""
+    sdists = sorted(dist.glob("pcmcp-*.tar.gz"))
+    if len(sdists) != 1:
+        raise SystemExit(f"expected exactly one pcmcp-*.tar.gz in {dist}, found {[p.name for p in sdists]}")
+    src_path = sdists[0]
+    tmp = src_path.with_name(src_path.name + ".slim")
+    with tarfile.open(src_path, "r:gz") as src, tarfile.open(tmp, "w:gz", format=src.format) as out:
+        for m in src.getmembers():
+            rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+            if rel.startswith(MAC_ONLY):
+                continue
+            f = src.extractfile(m) if m.isfile() else None
+            if f is not None and rel.endswith("SOURCES.txt"):
+                data = "".join(l for l in f.read().decode().splitlines(True) if not l.startswith(MAC_ONLY)).encode()
+                m.size = len(data)
+                out.addfile(m, io.BytesIO(data))
+            else:
+                out.addfile(m, f)
+    tmp.replace(src_path)
+    return src_path
+
+
 if __name__ == "__main__":
-    mac, slim = split(Path(sys.argv[1]))
-    for p in (mac, slim):
+    d = Path(sys.argv[1])
+    mac, slim = split(d)
+    sd = strip_sdist(d)
+    for p in (mac, slim, sd):
         print(f"{p.name}  {p.stat().st_size / 1e6:.2f} MB")

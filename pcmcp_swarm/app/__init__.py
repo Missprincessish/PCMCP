@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -53,8 +55,17 @@ def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out
         raise SystemExit("--port must be between 1 and 65535")
     binary = HERE / "bin" / "PCMCP"
     if not binary.is_file():
-        raise SystemExit("This copy of PCMCP has no Mac app inside it (it was installed from the non-Mac download). "
-                         f"Get the Mac download with: {sys.executable} -m pip install --force-reinstall --no-cache-dir pcmcp")
+        mac = platform.mac_ver()[0]           # e.g. "12.6.1"; "" if macOS doesn't say
+        try:
+            too_old = bool(mac) and tuple(int(x) for x in mac.split(".")[:2]) < (12, 0)
+        except ValueError:
+            too_old = False
+        if too_old:
+            raise SystemExit(f"The PCMCP app needs macOS 12 or newer (this Mac runs {mac}). Everything else works: "
+                             f"{shlex.join([sys.executable, '-m', 'pcmcp_swarm', 'analytics', 'serve', '--allow-manage'])}")
+        raise SystemExit("This copy of PCMCP has no Mac app inside it (it was installed from the non-Mac download or from "
+                         "source). Get the Mac download with: "
+                         + shlex.join([sys.executable, "-m", "pip", "install", "--force-reinstall", "--no-cache-dir", "--only-binary", "pcmcp", "pcmcp"]))
     app = app_path(dest)
     tmp = app.with_name(".PCMCP-building.app")
     shutil.rmtree(tmp, ignore_errors=True)
