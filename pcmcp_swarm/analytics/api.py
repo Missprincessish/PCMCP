@@ -133,6 +133,12 @@ class Server(ThreadingHTTPServer):
         self.sessions = {}      # session token -> {"origin", "manage", "expires"}  (memory only, gone on restart)
         self.pending = {}       # one-time page tokens -> {"kind", ..., "expires"}
         self.app_token = None   # set when the PCMCP app started this server (see serve(app_session=...))
+        import os as _os
+        import sys as _sys
+        self.start_cwd = _os.getcwd()
+        self.restart_argv = resolve_restart_argv(_sys.argv[1:], self.start_cwd)
+        self.restart_requested = False
+        self._restart_lock = threading.Lock()
         super().__init__((host, port), Handler)
         self.port = self.server_address[1]
 
@@ -154,26 +160,17 @@ class Server(ThreadingHTTPServer):
         return {x["origin"] for x in self.sessions.values()}
 
     def restart_soon(self, delay=1.0):
-        """After an update: answer the request first, then replace this process with the newly installed code
-        (same PID, same arguments, same app session token), so the window reloads into the new version."""
-        import os
-        import sys
+        """After an update: answer the request first, then signal serve_forever() to exit so the main thread
+        closes the listening socket and replaces (POSIX) or respawns (Windows) this process with the new code."""
+        with self._restart_lock:
+            if self.restart_requested:
+                return
+            self.restart_requested = True
 
         def go():
             time.sleep(delay)
-            try:
-                self.server_close()
-            finally:
-                env = dict(os.environ)
-                if self.app_token:
-                    env["PCMCP_APP_SESSION"] = self.app_token
-                # always re-enter as a module: under `python -m` sys.argv[0] is the __main__.py path, which can't run alone
-                # The working folder must not be able to shadow PCMCP's code: run from the folder that holds the installed
-                # package (so `-m pcmcp_swarm` finds exactly the newly installed copy) and, on Python 3.11+, keep the
-                # working folder off sys.path entirely.
-                env["PYTHONSAFEPATH"] = "1"
-                os.chdir(str(Path(__file__).resolve().parents[2]))
-                os.execve(sys.executable, [sys.executable, "-m", "pcmcp_swarm"] + sys.argv[1:], env)
+            self.shutdown()
+
         threading.Thread(target=go, daemon=True).start()
 
     def own_origins(self):
@@ -794,23 +791,501 @@ def _auto_collect(srv, hours, stop, first_delay=60, period=None):
         first_delay = 0
 
 
-def port_holder(port: int) -> dict | None:
-    """Who is listening on 127.0.0.1:<port>? {"pid", "command", "pcmcp": bool, "version"} or None if nobody.
-    Uses lsof/ps (macOS and Linux). 'pcmcp' is true only when the process command line runs pcmcp_swarm or pcmcp."""
-    import json as _json
+_PYTHON_EXE_RE = re.compile(r"^(python|pythonw|py|pypy)(\d+(\.\d+)*)?$")
+_PCMCP_EXE_NAMES = frozenset({"pcmcp", "pcmcp-swarm", "pcmcp-script.py", "pcmcp-swarm-script.py"})
+_PY_SHORT_FLAGS = frozenset("BEIOPSsbuvqdiR")
+
+
+def _exe_name(token: str) -> str:
+    """Basename of an executable or script path, ignoring parent directory names."""
+    name = str(token or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        if name.endswith(ext):
+            name = name[:-len(ext)]
+            break
+    return name
+
+
+def _split_command_line(cmd: str, posix: bool = True) -> list[str]:
+    """Split a command-line string into argv tokens without failing on malformed quotes."""
+    import shlex
+    text = (cmd or "").strip()
+    if not text:
+        return []
+    try:
+        tokens = shlex.split(text, posix=posix)
+    except ValueError:
+        tokens = text.split()
+    if not posix:
+        cleaned = []
+        for tok in tokens:
+            if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+                tok = tok[1:-1]
+            cleaned.append(tok)
+        return cleaned
+    return tokens
+
+
+def _has_analytics_serve(tokens: list[str]) -> bool:
+    """Return True if remaining CLI tokens (after optional --config) invoke `analytics serve`."""
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok == "--config":
+            i += 2
+            continue
+        if tok.startswith("--config="):
+            i += 1
+            continue
+        break
+    return i + 1 < n and tokens[i] == "analytics" and tokens[i + 1] == "serve"
+
+
+def is_pcmcp_serve_argv(argv) -> bool:
+    """Strict check: True only when argv invokes `-m pcmcp_swarm analytics serve` or a `pcmcp` / `pcmcp-swarm`
+    executable with `analytics` and `serve` tokens. Ignores parent directory names in paths."""
+    if not argv:
+        return False
+    tokens = [str(t) for t in argv if str(t) != ""]
+    if not tokens:
+        return False
+    exe0 = _exe_name(tokens[0])
+    if exe0 in _PCMCP_EXE_NAMES:
+        return _has_analytics_serve(tokens[1:])
+    if _PYTHON_EXE_RE.match(exe0):
+        i = 1
+        n = len(tokens)
+        while i < n:
+            tok = tokens[i]
+            if tok == "-m":
+                if i + 1 < n and tokens[i + 1] == "pcmcp_swarm":
+                    return _has_analytics_serve(tokens[i + 2:])
+                return False
+            if tok == "-mpcmcp_swarm":
+                return _has_analytics_serve(tokens[i + 1:])
+            if tok in ("-W", "-X", "--check-hash-based-pycs"):
+                i += 2
+                continue
+            if tok.startswith(("-W", "-X", "--check-hash-based-pycs=")):
+                i += 1
+                continue
+            if tok == "-c" or tok.startswith("-c") or tok == "--":
+                return False
+            if tok.startswith("-") and len(tok) > 1 and all(ch in _PY_SHORT_FLAGS for ch in tok[1:]):
+                i += 1
+                continue
+            if _exe_name(tok) in _PCMCP_EXE_NAMES:
+                return _has_analytics_serve(tokens[i + 1:])
+            return False
+    return False
+
+
+def resolve_restart_argv(argv, cwd: str | Path) -> list[str]:
+    """Resolve any relative `--config` flag in argv against `cwd` so restarts work regardless of working directory."""
+    base = Path(cwd)
+    out = []
+    items = list(argv or [])
+    i = 0
+    while i < len(items):
+        tok = items[i]
+        if tok == "--config" and i + 1 < len(items):
+            p = Path(items[i + 1]).expanduser()
+            resolved = p.resolve() if p.is_absolute() else (base / p).resolve()
+            out.extend(["--config", str(resolved)])
+            i += 2
+            continue
+        if tok.startswith("--config="):
+            val = tok.split("=", 1)[1]
+            p = Path(val).expanduser()
+            resolved = p.resolve() if p.is_absolute() else (base / p).resolve()
+            out.append(f"--config={resolved}")
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def build_restart_spec(argv, cwd: str | Path, app_token: str | None = None, env: dict | None = None,
+                       package_file: str | Path | None = None, executable: str | None = None) -> tuple[list[str], dict[str, str], str]:
+    """Build (cmd, env, run_cwd) for restarting the analytics server on the main thread.
+
+    Sets PYTHONSAFEPATH=1 only when pcmcp_swarm runs from an installed site-packages/dist-packages directory.
+    For source checkouts, preserves the source root on PYTHONPATH so `-m pcmcp_swarm` always resolves.
+    """
+    import os
+    import sys
+    base_cwd = Path(cwd).resolve()
+    pkg_root = Path(package_file or __file__).resolve().parents[2]
+    is_installed = any(part.lower() in ("site-packages", "dist-packages") for part in pkg_root.parts)
+    new_env = dict(os.environ if env is None else env)
+    if app_token:
+        new_env["PCMCP_APP_SESSION"] = app_token
+    if new_env.get("PCMCP_CONFIG"):
+        cp = Path(new_env["PCMCP_CONFIG"]).expanduser()
+        if not cp.is_absolute():
+            new_env["PCMCP_CONFIG"] = str((base_cwd / cp).resolve())
+    if is_installed:
+        new_env["PYTHONSAFEPATH"] = "1"
+        run_cwd = str(pkg_root)
+    else:
+        existing = new_env.get("PYTHONPATH", "")
+        parts = [p for p in existing.split(os.pathsep) if p] if existing else []
+        root_str = str(pkg_root)
+        if root_str not in parts:
+            parts.insert(0, root_str)
+        new_env["PYTHONPATH"] = os.pathsep.join(parts)
+        run_cwd = str(base_cwd)
+    cmd = [executable or sys.executable, "-m", "pcmcp_swarm"] + resolve_restart_argv(argv, base_cwd)
+    return cmd, new_env, run_cwd
+
+
+def _perform_restart(srv) -> None:
+    """Execute the restart from the main thread after the listening socket has been closed."""
+    import os
     import subprocess
-    import urllib.request
+    import sys
+    cmd, env, run_cwd = build_restart_spec(srv.restart_argv, srv.start_cwd, app_token=srv.app_token)
+    if sys.platform == "win32":
+        subprocess.Popen(cmd, env=env, cwd=run_cwd)
+        raise SystemExit(0)
+    os.chdir(run_cwd)
+    os.execve(cmd[0], cmd, env)
+
+
+def _parse_proc_net_inodes(text: str, port: int, ipv6: bool = False) -> set[str]:
+    """Return socket inodes listening on loopback/wildcard `port` from /proc/net/tcp or /proc/net/tcp6."""
+    import socket
+    import struct
+    inodes: set[str] = set()
+    lines = (text or "").splitlines()
+    for line in lines[1:]:
+        parts = line.split()
+        if len(parts) < 10 or parts[3].upper() != "0A":
+            continue
+        ip_hex, _, port_hex = parts[1].partition(":")
+        if not port_hex:
+            continue
+        try:
+            if int(port_hex, 16) != port:
+                continue
+            if ipv6:
+                if len(ip_hex) != 32:
+                    continue
+                raw = b"".join(struct.pack("=I", int(ip_hex[i:i + 8], 16)) for i in range(0, 32, 8))
+                ip = socket.inet_ntop(socket.AF_INET6, raw)
+                allowed = ip in ("::1", "::", "::ffff:127.0.0.1")
+            else:
+                if len(ip_hex) != 8:
+                    continue
+                ip = socket.inet_ntop(socket.AF_INET, struct.pack("=I", int(ip_hex, 16)))
+                allowed = ip in ("127.0.0.1", "0.0.0.0")
+        except (ValueError, OSError):
+            continue
+        if allowed and parts[9] and parts[9] != "0":
+            inodes.add(parts[9])
+    return inodes
+
+
+def _read_proc_cmdline(pid: int, proc_root: Path = Path("/proc")) -> tuple[list[str], str]:
+    try:
+        raw = (proc_root / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return [], ""
+    argv = [p.decode("utf-8", errors="replace") for p in raw.split(b"\x00") if p]
+    return argv, " ".join(argv)
+
+
+def _linux_proc_port_owner(port: int, proc_root: Path = Path("/proc")) -> tuple[bool, int | None, list[str], str]:
+    """Inspect /proc on Linux to find (proc_available, pid, argv, cmd) for a listening socket on `port`."""
+    import os
+    tcp_path = proc_root / "net" / "tcp"
+    try:
+        tcp_text = tcp_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False, None, [], ""
+    inodes = _parse_proc_net_inodes(tcp_text, port, ipv6=False)
+    tcp6_path = proc_root / "net" / "tcp6"
+    try:
+        if tcp6_path.is_file():
+            inodes |= _parse_proc_net_inodes(tcp6_path.read_text(encoding="utf-8", errors="replace"), port, ipv6=True)
+    except OSError:
+        pass
+    if not inodes:
+        return True, None, [], ""
+    targets = {f"socket:[{ino}]" for ino in inodes}
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return True, None, [], ""
+    for name in entries:
+        if not name.isdigit():
+            continue
+        fd_dir = proc_root / name / "fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                link = os.readlink(fd_dir / fd)
+            except OSError:
+                continue
+            if link in targets:
+                pid = int(name)
+                argv, cmd = _read_proc_cmdline(pid, proc_root)
+                return True, pid, argv, cmd
+    return True, None, [], ""
+
+
+def _ps_pid_argv(pid: int) -> tuple[list[str], str]:
+    import subprocess
+    try:
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return [], ""
+    return _split_command_line(cmd, posix=True), cmd
+
+
+def _lsof_port_owner(port: int) -> tuple[int | None, list[str], str]:
+    import subprocess
     try:
         out = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True, timeout=5).stdout.split()
     except (OSError, subprocess.SubprocessError):
-        out = []
+        return None, [], ""
     pid = int(out[0]) if out and out[0].isdigit() else None
+    if not pid:
+        return None, [], ""
+    argv, cmd = _ps_pid_argv(pid)
+    return pid, argv, cmd
+
+
+def _ss_port_owner(port: int) -> tuple[int | None, list[str], str]:
+    import subprocess
+    try:
+        out = subprocess.run(["ss", "-tlnp", f"sport = :{port}"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None, [], ""
+    m = re.search(r"pid=(\d+)", out)
+    if not m:
+        return None, [], ""
+    pid = int(m.group(1))
+    argv, cmd = _ps_pid_argv(pid)
+    return pid, argv, cmd
+
+
+def _windows_parse_netstat(text: str, port: int) -> int | None:
+    """Parse `netstat -ano -p tcp` output and return the PID listening on loopback/wildcard `port`."""
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
+            continue
+        host, _, p_str = parts[1].rpartition(":")
+        if p_str != str(port):
+            continue
+        if host not in ("127.0.0.1", "0.0.0.0", "[::1]", "[::]"):
+            continue
+        if parts[4].isdigit():
+            return int(parts[4])
+    return None
+
+
+def _windows_pid_argv(pid: int) -> tuple[list[str], str]:
+    import subprocess
     cmd = ""
-    if pid:
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if r.returncode == 0:
+            cmd = (r.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not cmd:
         try:
-            cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+            r = subprocess.run(
+                ["wmic", "process", "where", f"ProcessId={pid}", "get", "CommandLine", "/value"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if r.returncode == 0:
+                for line in (r.stdout or "").splitlines():
+                    if line.startswith("CommandLine="):
+                        cmd = line.split("=", 1)[1].strip()
+                        break
         except (OSError, subprocess.SubprocessError):
             pass
+    return _split_command_line(cmd, posix=False), cmd
+
+
+def _windows_port_owner(port: int) -> tuple[int | None, list[str], str]:
+    import subprocess
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None, [], ""
+    pid = _windows_parse_netstat(out, port)
+    if not pid:
+        return None, [], ""
+    argv, cmd = _windows_pid_argv(pid)
+    return pid, argv, cmd
+
+
+def _pid_argv(pid: int, proc_root: Path = Path("/proc")) -> tuple[list[str], str]:
+    import sys
+    if sys.platform == "win32":
+        return _windows_pid_argv(pid)
+    if sys.platform.startswith("linux"):
+        argv, cmd = _read_proc_cmdline(pid, proc_root)
+        if argv:
+            return argv, cmd
+    return _ps_pid_argv(pid)
+
+
+def _port_pid_and_argv(port: int, proc_root: Path = Path("/proc")) -> tuple[int | None, list[str], str]:
+    import sys
+    if sys.platform == "darwin":
+        return _lsof_port_owner(port)
+    if sys.platform == "win32":
+        return _windows_port_owner(port)
+    if sys.platform.startswith("linux"):
+        ok, pid, argv, cmd = _linux_proc_port_owner(port, proc_root=proc_root)
+        if ok:
+            return pid, argv, cmd
+        pid, argv, cmd = _lsof_port_owner(port)
+        if pid is not None:
+            return pid, argv, cmd
+        return _ss_port_owner(port)
+    return _lsof_port_owner(port)
+
+
+def _pid_alive(pid: int, proc_root: Path = Path("/proc")) -> bool:
+    import os
+    import sys
+    if not pid or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    if sys.platform.startswith("linux"):
+        try:
+            stat = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+            if ")" in stat:
+                state = stat.rsplit(")", 1)[1].split()[0]
+                if state == "Z":
+                    return False
+        except OSError:
+            pass
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _port_is_free(port: int) -> bool:
+    import socket
+    import sys
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _serve_pid_path(port: int, paths: dict | None = None) -> Path | None:
+    if paths and paths.get("analytics"):
+        return Path(paths["analytics"]) / f"serve-{port}.pid.json"
+    try:
+        from .. import config as config_mod
+        return config_mod.data_paths(config_mod.load())["analytics"] / f"serve-{port}.pid.json"
+    except Exception:
+        return None
+
+
+def write_serve_pid(paths: dict, port: int) -> Path:
+    """Write a private per-port runtime PID file (`serve-<port>.pid.json`, mode 0600 on POSIX)."""
+    import os
+    import sys
+    folder = Path(paths["analytics"])
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / f"serve-{port}.pid.json"
+    data = json.dumps({"pid": os.getpid(), "port": port, "version": _version(), "at": time.time()})
+    if sys.platform != "win32":
+        fd = os.open(str(f), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            pass
+    else:
+        f.write_text(data, encoding="utf-8")
+    return f
+
+
+def remove_serve_pid(pid_file: Path | None) -> None:
+    """Delete our per-port runtime PID file on exit if it still belongs to this process."""
+    import os
+    if not pid_file:
+        return
+    try:
+        rec = json.loads(pid_file.read_text(encoding="utf-8"))
+        if rec.get("pid") not in (None, os.getpid()):
+            return
+    except OSError:
+        return
+    except Exception:
+        pass
+    try:
+        pid_file.unlink()
+    except OSError:
+        pass
+
+
+def _pid_from_runtime_file(port: int, paths: dict | None = None, proc_root: Path = Path("/proc")) -> tuple[int | None, list[str], str]:
+    p = _serve_pid_path(port, paths)
+    if not p or not p.is_file():
+        return None, [], ""
+    try:
+        rec = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None, [], ""
+    pid = rec.get("pid")
+    if rec.get("port") != port or not isinstance(pid, int) or not _pid_alive(pid, proc_root=proc_root):
+        return None, [], ""
+    argv, cmd = _pid_argv(pid, proc_root=proc_root)
+    return pid, argv, cmd
+
+
+def port_holder(port: int, paths: dict | None = None) -> dict | None:
+    """Who is listening on 127.0.0.1:<port>? {"pid", "command", "pcmcp": bool, "version"} or None if nobody.
+    Uses OS-native stdlib discovery (/proc on Linux, lsof/ps on macOS, netstat+CIM/wmic on Windows).
+    'pcmcp' is true only when verified argv tokens invoke the PCMCP analytics server."""
+    import json as _json
+    import urllib.request
+    pid, argv, cmd = _port_pid_and_argv(port)
     version = None
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=2) as r:
@@ -821,37 +1296,60 @@ def port_holder(port: int) -> dict | None:
         body = getattr(e, "read", lambda: b"")()
         if b"bearer token" in (body or b""):
             version = "older than 1.5"
+    if pid is None and version is not None:
+        pid, argv, cmd = _pid_from_runtime_file(port, paths=paths)
     if not pid and version is None:
         return None
-    # Only a process whose own command line runs PCMCP may be stopped by --replace (a health answer alone could come
-    # from a different program than the PID lsof picked).
-    is_pcmcp = "pcmcp" in cmd.lower()
+    # Only a process whose verified command tokens run PCMCP analytics serve may be stopped by --replace.
+    is_pcmcp = is_pcmcp_serve_argv(argv)
     return {"pid": pid, "command": cmd, "pcmcp": is_pcmcp, "version": version}
 
 
-def stop_old_pcmcp(port: int, out=print, wait=8.0) -> bool:
-    """Stops the PCMCP that holds the port. Never touches a process that is not PCMCP."""
+def _terminate_pid(pid: int) -> None:
     import os
     import signal
-    h = port_holder(port)
+    import subprocess
+    import sys
+    if sys.platform == "win32":
+        try:
+            os.kill(pid, signal.SIGTERM)
+            return
+        except PermissionError:
+            raise
+        except ProcessLookupError:
+            raise
+        except OSError:
+            if not _pid_alive(pid):
+                raise ProcessLookupError(pid)
+            r = subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, text=True, timeout=5)
+            if r.returncode != 0 and _pid_alive(pid):
+                raise PermissionError(r.stderr.strip() or "taskkill failed")
+            return
+    os.kill(pid, signal.SIGTERM)
+
+
+def stop_old_pcmcp(port: int, out=print, wait=8.0, paths: dict | None = None) -> bool:
+    """Stops the PCMCP that holds the port. Never touches a process that is not PCMCP."""
+    h = port_holder(port, paths=paths)
     if not h:
         return True
     if not h["pcmcp"] or not h["pid"]:
         return False
-    out(f"Stopping the old PCMCP (process {h['pid']}, version {h['version'] or 'unknown'}) on port {port}...")
+    pid = h["pid"]
+    out(f"Stopping the old PCMCP (process {pid}, version {h['version'] or 'unknown'}) on port {port}...")
     try:
-        os.kill(h["pid"], signal.SIGTERM)
+        _terminate_pid(pid)
     except ProcessLookupError:
-        return True
+        return _port_is_free(port)
     except PermissionError:
         out("Not allowed to stop it (it belongs to another user).")
         return False
     end = time.time() + wait
     while time.time() < end:
-        time.sleep(0.25)
-        if not port_holder(port):
+        if not _pid_alive(pid) and _port_is_free(port):
             return True
-    return False
+        time.sleep(0.1)
+    return not _pid_alive(pid) and _port_is_free(port)
 
 
 def busy_message(port: int, h: dict) -> str:
@@ -885,12 +1383,13 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
     except OSError as e:
         if e.errno != errno.EADDRINUSE:
             raise
-        h = port_holder(port)
-        if replace and h and h["pcmcp"] and stop_old_pcmcp(port, out):
+        h = port_holder(port, paths=paths)
+        if replace and h and h["pcmcp"] and stop_old_pcmcp(port, out, paths=paths):
             srv = Server(cfg, paths, port, origins, allow_manage)
         else:
             out(busy_message(port, h))
             raise SystemExit(3)
+    pid_file = write_serve_pid(paths, srv.port)
     if app_session:
         # The app opens the dashboard with this session already approved (no Allow window). Token reused across an
         # update restart so the open window keeps working.
@@ -923,8 +1422,11 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
     finally:
         stop.set()
         srv.server_close()
+        remove_serve_pid(pid_file)
         try:
             from . import reporting
             reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
         except BaseException:
             pass
+    if srv.restart_requested:
+        _perform_restart(srv)
