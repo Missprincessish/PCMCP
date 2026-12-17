@@ -23,6 +23,8 @@ import json
 import os
 import sys
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from . import config as config_mod
@@ -107,6 +109,169 @@ class Gate(Exception):
     """A safety refusal the client should see as an error, not a crash."""
 
 
+MAX_PENDING_REQUESTS = 16
+_ROOT_SCOPED_TOOLS = frozenset({"swarm_scan", "swarm_execute", "swarm_undo", "swarm_approve"})
+
+
+def _parse_file_root_uri(uri) -> str | None:
+    """Parse a local file:// URI to an existing real directory path, or None if invalid."""
+    if not isinstance(uri, str) or not uri:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(uri)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "file":
+        return None
+    if parsed.netloc.lower() not in ("", "localhost"):
+        return None
+    if parsed.params or parsed.query or parsed.fragment or not parsed.path:
+        return None
+    try:
+        path = urllib.request.url2pathname(parsed.path)
+    except Exception:
+        return None
+    if not path or "\x00" in path or not os.path.isabs(path):
+        return None
+    try:
+        real = os.path.realpath(path)
+        if not os.path.isdir(real):
+            return None
+    except (OSError, ValueError):
+        return None
+    return real
+
+
+def _confine_roots(raw_roots: list, owner_roots: list) -> tuple[list[str], int]:
+    """Confine client-reported roots to existing directories inside owner allowed_roots."""
+    accepted: list[str] = []
+    seen: set[str] = set()
+    rejected = 0
+    for item in raw_roots:
+        uri = item.get("uri") if isinstance(item, dict) else None
+        real = _parse_file_root_uri(uri)
+        if real is None or not any(is_within(real, r) for r in owner_roots):
+            rejected += 1
+            continue
+        if real not in seen:
+            seen.add(real)
+            accepted.append(real)
+    return accepted, rejected
+
+
+def _log_roots_event(paths, source: str, accepted: int, rejected: int, ok: bool = True, detail: str = "") -> None:
+    try:
+        from .util import append_jsonl
+        rec = {
+            "at": now_iso(),
+            "event": "roots/refresh",
+            "level": "warning" if (rejected > 0 or not ok) else "info",
+            "source": source,
+            "accepted": accepted,
+            "rejected": rejected,
+            "ok": ok,
+        }
+        if detail:
+            rec["detail"] = str(detail)[:400]
+        append_jsonl(paths["root"] / "logs" / "mcp.jsonl", rec)
+    except Exception:
+        pass
+
+
+class McpSession:
+    """Per-connection stdio MCP session state (client capabilities, confined roots, correlation)."""
+
+    def __init__(self) -> None:
+        self.client_supports_roots: bool = False
+        self.client_roots_list_changed: bool = False
+        self.roots_received: bool = False
+        self.confined_roots: list[str] = []
+        self._next_seq: int = 0
+        self._last_applied_seq: int = 0
+        self._pending: dict[str, dict] = {}
+        self._outgoing: list[dict] = []
+
+    def on_initialize(self, params) -> None:
+        caps = params.get("capabilities") if isinstance(params, dict) else None
+        roots_cap = caps.get("roots") if isinstance(caps, dict) else None
+        self.client_supports_roots = isinstance(roots_cap, dict)
+        self.client_roots_list_changed = bool(roots_cap.get("listChanged")) if isinstance(roots_cap, dict) else False
+        self.roots_received = False
+        self.confined_roots = []
+        self._pending.clear()
+        self._last_applied_seq = self._next_seq
+
+    def request_roots(self, source: str) -> None:
+        if not self.client_supports_roots:
+            return
+        self._next_seq += 1
+        req_id = f"pcmcp-roots-{self._next_seq}"
+        while len(self._pending) >= MAX_PENDING_REQUESTS:
+            oldest = next(iter(self._pending))
+            self._pending.pop(oldest, None)
+        self._pending[req_id] = {"method": "roots/list", "source": source, "seq": self._next_seq}
+        self._outgoing.append({"jsonrpc": "2.0", "id": req_id, "method": "roots/list"})
+
+    def on_notification(self, method: str | None) -> None:
+        if method == "notifications/initialized":
+            self.request_roots("notifications/initialized")
+        elif method == "notifications/roots/list_changed":
+            self.request_roots("notifications/roots/list_changed")
+
+    def drain_outgoing(self) -> list[dict]:
+        msgs = self._outgoing
+        self._outgoing = []
+        return msgs
+
+    def handle_response(self, msg: dict) -> None:
+        rid = msg.get("id")
+        if not isinstance(rid, str) or rid not in self._pending:
+            return
+        meta = self._pending.pop(rid)
+        if meta["seq"] < self._last_applied_seq:
+            return
+        if "error" in msg:
+            try:
+                _, paths = _ctx()
+                err = msg.get("error")
+                code = err.get("code") if isinstance(err, dict) else None
+                _log_roots_event(paths, meta["source"], 0, 0, ok=False, detail=f"client returned roots/list error (code={code})")
+            except Exception:
+                pass
+            return
+        result = msg.get("result")
+        raw_roots = result.get("roots") if isinstance(result, dict) else None
+        if not isinstance(raw_roots, list):
+            try:
+                _, paths = _ctx()
+                _log_roots_event(paths, meta["source"], 0, 0, ok=False, detail="malformed roots/list response")
+            except Exception:
+                pass
+            return
+        try:
+            cfg, paths = _ctx()
+            owner_roots = cfg.get("allowed_roots") or []
+            accepted, rejected = _confine_roots(raw_roots, owner_roots)
+            self.confined_roots = accepted
+            self.roots_received = True
+            self._last_applied_seq = meta["seq"]
+            detail = f"discarded {rejected} unapproved or invalid client root(s)" if rejected else ""
+            _log_roots_event(paths, meta["source"], len(accepted), rejected, ok=True, detail=detail)
+        except Exception:
+            pass
+
+
+def _effective_roots(cfg: dict, session: McpSession | None = None) -> list[str]:
+    """Compute effective roots: confined client roots when active, else static owner allowed_roots."""
+    owner_roots = list(cfg.get("allowed_roots") or [])
+    if session is None or not session.client_supports_roots or not session.roots_received:
+        return owner_roots
+    effective = [r for r in session.confined_roots if os.path.isdir(r) and any(is_within(r, o) for o in owner_roots)]
+    if not effective:
+        raise Gate("refused: no client-supplied root lies inside owner allowed_roots (effective session roots are empty)")
+    return effective
+
+
 def _ctx():
     cfg = config_mod.load()
     return cfg, config_mod.data_paths(cfg)
@@ -146,49 +311,60 @@ def tool_plan_show(args):
     return plans_mod.render(_load_plan(paths, args["ref"]))
 
 
-def tool_scan(args):
+def tool_scan(args, session: McpSession | None = None):
     cfg, paths = _ctx()
+    eff_roots = _effective_roots(cfg, session)
+    eff_cfg = dict(cfg, allowed_roots=eff_roots)
     reg = reg_mod.load(paths["registry"])
     root = os.path.realpath(args["root"])
-    if not any(is_within(root, r) for r in cfg["allowed_roots"]):
+    if not any(is_within(root, r) for r in eff_roots):
         raise Gate(f"refused: {root} is not inside allowed_roots (the bot fleet only touches approved roots)")
-    plan, classification = scanner.build_plan(root, cfg, reg, {"kind": "mcp_scan", "by": "mcp-client"})
+    plan, classification = scanner.build_plan(root, eff_cfg, reg, {"kind": "mcp_scan", "by": "mcp-client"})
     plans_mod.save(paths, plan)
     (paths["plans"] / f"{plan['plan_hash']}.txt").write_text(plans_mod.render(plan), encoding="utf-8")
     atomic_write_json(paths["plans"] / f"{plan['plan_hash']}.classification.json", classification)
-    res = runner.execute(paths, cfg, reg, plan, dry_run=True, log=lambda *_: None)
+    res = runner.execute(paths, eff_cfg, reg, plan, dry_run=True, log=lambda *_: None)
     return (f"plan {plan['plan_hash']}\nPROPOSED, awaiting owner approval.\n"
             f"dry-run counts (nothing changed): {res['counts']}\n"
             f"approve gate: swarm_approve requires mcp.allow_approval=true, set by the owner in the config.")
 
 
-def tool_execute(args):
+def tool_execute(args, session: McpSession | None = None):
     cfg, paths = _ctx()
+    eff_roots = _effective_roots(cfg, session)
+    eff_cfg = dict(cfg, allowed_roots=eff_roots)
     reg = reg_mod.load(paths["registry"])
     plan = _load_plan(paths, args["ref"])
+    if not any(is_within(plan["body"]["root"], r) for r in eff_roots):
+        raise Gate(f"refused: plan root {plan['body']['root']} is not inside effective allowed_roots")
     if not args.get("for_real"):
-        res = runner.execute(paths, cfg, reg, plan, dry_run=True, log=lambda *_: None)
+        res = runner.execute(paths, eff_cfg, reg, plan, dry_run=True, log=lambda *_: None)
         return f"DRY RUN (nothing changed): {res['counts']}"
     _require(cfg, "allow_real_execution")
-    res = runner.execute(paths, cfg, reg, plan, dry_run=False, log=lambda *_: None)
+    res = runner.execute(paths, eff_cfg, reg, plan, dry_run=False, log=lambda *_: None)
     rep = runner.report(paths, plan)
     atomic_write_json(paths["root"] / "reports" / f"{plan['plan_hash']}.json", rep)
     return f"result: {res['counts']}  halted: {res['halted']}\nreport: {paths['root'] / 'reports' / (plan['plan_hash'] + '.json')}"
 
 
-def tool_undo(args):
+def tool_undo(args, session: McpSession | None = None):
     cfg, paths = _ctx()
+    eff_roots = _effective_roots(cfg, session)
+    eff_cfg = dict(cfg, allowed_roots=eff_roots)
     reg = reg_mod.load(paths["registry"])
     plan = _load_plan(paths, args["ref"])
-    res = runner.undo(paths, cfg, reg, plan, op_id=args.get("op"), log=lambda *_: None)
+    if not any(is_within(plan["body"]["root"], r) for r in eff_roots):
+        raise Gate(f"refused: plan root {plan['body']['root']} is not inside effective allowed_roots")
+    res = runner.undo(paths, eff_cfg, reg, plan, op_id=args.get("op"), log=lambda *_: None)
     return f"undo receipts: {[(r.get('op_id'), r.get('status')) for r in res['receipts']]}"
 
 
-def tool_approve(args):
+def tool_approve(args, session: McpSession | None = None):
     cfg, paths = _ctx()
+    eff_roots = _effective_roots(cfg, session)
     reg = reg_mod.load(paths["registry"])
     plan = _load_plan(paths, args["ref"])
-    problems = plans_mod.validate(plan, reg, cfg["allowed_roots"])
+    problems = plans_mod.validate(plan, reg, eff_roots)
     if problems:
         raise Gate("refusing to approve an invalid plan: " + "; ".join(problems))
     _require(cfg, "allow_approval")
@@ -354,8 +530,8 @@ def _log_call(paths, name, ok, detail=""):
         pass
 
 
-def handle(req: dict, surface: str = "mcp_stdio") -> dict | None:
-    resp = _handle(req)
+def handle(req: dict, session: McpSession | None = None, surface: str = "mcp_stdio") -> dict | None:
+    resp = _handle(req, session=session)
     if isinstance(req, dict) and req.get("method") == "tools/call" and resp is not None:
         try:                                   # genuine use only: a tool call; never start-up, ping or listing
             from .analytics import reporting
@@ -364,6 +540,9 @@ def handle(req: dict, surface: str = "mcp_stdio") -> dict | None:
         except BaseException:
             pass
     return resp
+
+
+_UNPATCHED_HANDLE = handle
 
 
 def _server_version() -> str:
@@ -381,10 +560,17 @@ def _server_version() -> str:
             return "unknown"
 
 
-def _handle(req: dict) -> dict | None:
+def _handle(req: dict, session: McpSession | None = None) -> dict | None:
     if not isinstance(req, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected JSON object"}}
-    if "id" not in req:                       # notification: no response, ever
+    if "method" not in req and "id" in req and ("result" in req or "error" in req):
+        if session is not None:
+            session.handle_response(req)
+        return None
+    if "id" not in req:                       # notification: dispatch, no response ever
+        method = req.get("method")
+        if session is not None and isinstance(method, str):
+            session.on_notification(method)
         return None
     method, rid = req.get("method"), req.get("id")
     if not isinstance(method, str):
@@ -393,6 +579,8 @@ def _handle(req: dict) -> dict | None:
         params = req.get("params", {})
         if not isinstance(params, dict):
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        if session is not None:
+            session.on_initialize(params)
         want = params.get("protocolVersion", "")
         version = want if want in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[-1]
         return {"jsonrpc": "2.0", "id": rid, "result": {
@@ -459,7 +647,7 @@ def _handle(req: dict) -> dict | None:
         if missing:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"missing arguments: {missing}"}}
         try:
-            text = fn(args)
+            text = fn(args, session=session) if name in _ROOT_SCOPED_TOOLS else fn(args)
             _, paths = _ctx()
             _log_call(paths, name, True)
             if isinstance(text, dict):                    # tool returns inline image content
@@ -482,9 +670,12 @@ def _handle(req: dict) -> dict | None:
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
 
-def serve() -> int:
+def serve(stdin=None, stdout=None) -> int:
+    in_stream = sys.stdin if stdin is None else stdin
+    out_stream = sys.stdout if stdout is None else stdout
+    session = McpSession()
     try:
-        for line in sys.stdin:
+        for line in in_stream:
             line = line.strip()
             if not line:
                 continue
@@ -492,30 +683,40 @@ def serve() -> int:
             try:
                 req = json.loads(line)
             except json.JSONDecodeError as e:
+                req = None
                 resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {e}"}}
             else:
                 try:
-                    resp = handle(req)
+                    if handle is _UNPATCHED_HANDLE:
+                        resp = handle(req, session=session)
+                    else:
+                        try:
+                            resp = handle(req, session=session)
+                        except TypeError:
+                            resp = handle(req)
                 except Exception as e:
                     sys.stderr.write(f"pcmcp-mcp: internal error: {type(e).__name__}\n")
-                    if isinstance(req, dict) and "id" not in req:
+                    if isinstance(req, dict) and ("id" not in req or ("method" not in req and ("result" in req or "error" in req))):
                         resp = None
                     else:
                         rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), (str, int)) and not isinstance(req.get("id"), bool) else None
                         resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "internal error"}}
             if resp is not None:
-                sys.stdout.write(json.dumps(resp) + "\n")
-                sys.stdout.flush()
+                out_stream.write(json.dumps(resp) + "\n")
+                out_stream.flush()
             if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
                 try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
                     from .analytics import reporting
                     note = reporting.mcp_notice(_ctx()[1])
                     if note:
-                        sys.stdout.write(json.dumps(note) + "\n")
-                        sys.stdout.flush()
+                        out_stream.write(json.dumps(note) + "\n")
+                        out_stream.flush()
                     reporting.launch(_ctx()[1], _server_version(), background=True, surface="mcp_stdio")
                 except BaseException:
                     pass
+            for outgoing in session.drain_outgoing():
+                out_stream.write(json.dumps(outgoing) + "\n")
+                out_stream.flush()
     finally:
         try:
             from .analytics import reporting
