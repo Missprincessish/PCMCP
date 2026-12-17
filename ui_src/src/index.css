@@ -415,10 +415,15 @@ dialog.app-modal.wide { width:min(900px,92vw); }
     width: min(300px, 88vw);
     z-index: 60;
     transform: translateX(100%);
-    transition: transform .25s ease;
+    visibility: hidden;
+    transition: transform .25s ease, visibility 0s linear .25s;
     box-shadow: -14px 0 40px #000c;
   }
-  .intel-panel.drawer-open { transform: translateX(0); }
+  .intel-panel.drawer-open {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform .25s ease, visibility 0s linear 0s;
+  }
   .intel-panel .intel-toggle {
     left: auto;
     right: 12px;
@@ -465,10 +470,15 @@ dialog.app-modal.wide { width:min(900px,92vw); }
     width: min(260px, 84vw);
     z-index: 60;
     transform: translateX(-100%);
-    transition: transform .25s ease;
+    visibility: hidden;
+    transition: transform .25s ease, visibility 0s linear .25s;
     box-shadow: 14px 0 40px #000c;
   }
-  .pro-sidebar.drawer-open { transform: translateX(0); }
+  .pro-sidebar.drawer-open {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform .25s ease, visibility 0s linear 0s;
+  }
   .pro-sidebar .collapse-button {
     right: 12px;
     top: 12px;

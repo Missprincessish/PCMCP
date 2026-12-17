@@ -1,4 +1,5 @@
-import type { AriaAttributes, ReactNode, Ref } from 'react'
+import { useRef, type AriaAttributes, type ReactNode, type Ref, type RefObject } from 'react'
+import { useModalDrawer } from './a11y'
 
 type ToggleSwitchLabelProps =
   | { label: string; labelledBy?: never }
@@ -72,5 +73,49 @@ export function DisclosureButton({
     >
       {children}
     </button>
+  )
+}
+
+export type ResponsiveDrawerProps = {
+  open: boolean
+  isDrawerMode: boolean
+  onClose: () => void
+  triggerRef: RefObject<HTMLElement | null>
+  label: string
+  className: string
+  backgroundInert?: boolean
+  children: ReactNode
+}
+
+export function ResponsiveDrawer({
+  open,
+  isDrawerMode,
+  onClose,
+  triggerRef,
+  label,
+  className,
+  backgroundInert = false,
+  children,
+}: ResponsiveDrawerProps) {
+  const drawerRef = useRef<HTMLElement>(null)
+  const isClosedDrawer = isDrawerMode && !open
+  const isOpenDrawer = isDrawerMode && open
+  const isInert = isClosedDrawer || backgroundInert
+
+  useModalDrawer(open, isDrawerMode, onClose, drawerRef, triggerRef)
+
+  return (
+    <aside
+      ref={drawerRef}
+      className={`${className}${isOpenDrawer ? ' drawer-open' : ''}`}
+      inert={isInert}
+      aria-hidden={isInert ? true : undefined}
+      role={isOpenDrawer ? 'dialog' : undefined}
+      aria-modal={isOpenDrawer ? true : undefined}
+      aria-label={isOpenDrawer ? label : undefined}
+      tabIndex={isOpenDrawer ? -1 : undefined}
+    >
+      {children}
+    </aside>
   )
 }
