@@ -27,7 +27,22 @@ pip install pcmcp        # or: uvx pcmcp mcp   (no install)
 pcmcp mcp                # MCP server over stdio
 ```
 
-No dependencies beyond Python 3.9+. Out of the box an MCP client can look, propose and dry-run. It cannot approve, delete or take screenshots until you turn those gates on in your config.
+No dependencies beyond Python 3.9+. Read-only status (`swarm_status`, `swarm_meter`, `swarm_plan_list`, and `pcmcp://registry`) works immediately with no prior setup.
+
+To scan folders and propose dry-run plans, allow at least one root folder locally:
+
+```bash
+pcmcp init --allow-root /path/to/folder
+# or add a folder directly to your config:
+pcmcp config add-root /path/to/folder
+```
+
+All owner safety gates (`allow_approval`, `allow_real_execution`, `allow_screenshots`, `allow_analytics_read`) default to off and can only be toggled locally:
+
+```bash
+pcmcp config show
+pcmcp config set-gate allow_approval on
+```
 
 ### Connect it to your MCP client
 
@@ -168,7 +183,9 @@ The swarm speaks Model Context Protocol, standard library only, no third-party d
 pcmcp mcp                          # same as: python3 -m pcmcp_swarm mcp
 ```
 
-Tools: `swarm_status`, `swarm_meter` (fleet health meter: per-bot verdict OK / WARN / STALLED / BROKEN with evidence and repair advice, so the client knows which arm of the swarm is broken), `swarm_plan_list`, `swarm_plan_show`, `swarm_scan` (proposes a plan, changes nothing), `swarm_execute` (dry-run by default), `swarm_undo` (restores), `swarm_approve` (refuses unless the owner sets `mcp.allow_approval: true` in the config), and `swarm_screenshot` (returns a PNG inline as MCP image content so a vision-capable client can see the screen; refuses unless `mcp.allow_screenshots: true`). Real execution additionally requires `mcp.allow_real_execution: true`. All gates default to false: out of the box an MCP client can look, propose and dry-run, never approve, destroy or photograph anything. A repaired bot returns to OK once its failed op is re-run and completed. Every call is logged to `logs/mcp.jsonl`. Also exposes the bot registry key as an MCP resource (`pcmcp://registry`), answers `prompts/list` and `logging/setLevel`, and speaks protocol versions 2024-11-05, 2025-03-26 and 2025-06-18. Conformance-tested against the documented client wire format: handshake, version fallback, notification silence, parse errors and every startup probe a real client sends.
+Read-only inspection (`swarm_status`, `swarm_meter`, `swarm_plan_list`, and the `pcmcp://registry` resource) works immediately on an uninitialized workspace using the default read-only fleet registry. To run `swarm_scan`, allow a folder locally with `pcmcp init --allow-root <folder>` or `pcmcp config add-root <folder>`.
+
+Tools: `swarm_status`, `swarm_meter` (fleet health meter: per-bot verdict OK / WARN / STALLED / BROKEN with evidence and repair advice, so the client knows which arm of the swarm is broken), `swarm_plan_list`, `swarm_plan_show`, `swarm_scan` (proposes a plan inside `allowed_roots`, changes nothing), `swarm_execute` (dry-run by default), `swarm_undo` (restores), `swarm_approve` (refuses unless the owner enables `allow_approval` via `pcmcp config set-gate allow_approval on`), `swarm_screenshot` (returns a PNG inline as MCP image content; refuses unless `pcmcp config set-gate allow_screenshots on`), and `analytics_summary` / `analytics_changes` (refuse unless `pcmcp config set-gate allow_analytics_read on`). Real execution additionally requires `pcmcp config set-gate allow_real_execution on`. All gates default to false and `allowed_roots` defaults to empty: an MCP client can inspect status immediately, never modify config, approve, destroy, or photograph anything without explicit local owner opt-in. A repaired bot returns to OK once its failed op is re-run and completed. Every call is logged to `logs/mcp.jsonl`. Also exposes the bot registry key as an MCP resource (`pcmcp://registry`), answers `prompts/list` and `logging/setLevel`, and speaks protocol versions 2024-11-05, 2025-03-26 and 2025-06-18. Conformance-tested against the documented client wire format: handshake, version fallback, notification silence, parse errors and every startup probe a real client sends.
 
 ## Built around Instinct
 
