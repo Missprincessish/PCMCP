@@ -23,26 +23,27 @@ Watch PCMCP find a file on another machine and send the winning code back. Deter
 ## Quick start
 
 ```bash
-pip install pcmcp        # or: uvx pcmcp mcp   (no install)
-pcmcp mcp                # MCP server over stdio
+pip install pcmcp                           # or: uvx pcmcp mcp   (no install)
+pcmcp mcp                                   # MCP server over stdio (status, meter, registry)
+pcmcp mcp --allow-root /path/to/folder      # also allow scanning a folder for this session (repeatable)
 ```
 
-No dependencies beyond Python 3.9+. Out of the box an MCP client can look, propose and dry-run. It cannot approve, delete or take screenshots until you turn those gates on in your config.
+No dependencies beyond Python 3.9+. On first launch, `pcmcp mcp` automatically creates the default bot registry so read-only tools (`swarm_status`, `swarm_meter`, `swarm_plan_list`, and `pcmcp://registry`) work immediately. Pass `--allow-root <folder>` (repeatable) to let `swarm_scan` propose a dry-run plan for that folder without editing `config.json`, or run `pcmcp init --allow-root <folder>` to persist settings. Out of the box an MCP client can look, propose and dry-run. It cannot approve, delete or take screenshots until you turn those gates on in your config.
 
 ### Connect it to your MCP client
 
-PCMCP is a standard MCP server (stdio). Add it with the config format your client documents:
+PCMCP is a standard MCP server (stdio). Add `--allow-root /path/to/folder` (repeatable) if you want the client to scan a folder right away, or omit it to inspect fleet status and the bot registry only:
 
 | Client | How |
 |---|---|
-| Claude Code | `claude mcp add --transport stdio pcmcp -- pcmcp mcp` ([docs](https://code.claude.com/docs/en/mcp)) |
-| Claude Desktop | Settings, Developer, Edit Config, then add `{"mcpServers": {"pcmcp": {"command": "pcmcp", "args": ["mcp"]}}}` to `claude_desktop_config.json` and fully quit and reopen the app ([docs](https://modelcontextprotocol.io/docs/develop/connect-local-servers)) |
+| Claude Code | `claude mcp add --transport stdio pcmcp -- pcmcp mcp --allow-root /path/to/folder` ([docs](https://code.claude.com/docs/en/mcp)) |
+| Claude Desktop | Settings, Developer, Edit Config, then add `{"mcpServers": {"pcmcp": {"command": "pcmcp", "args": ["mcp", "--allow-root", "/path/to/folder"]}}}` to `claude_desktop_config.json` and fully quit and reopen the app ([docs](https://modelcontextprotocol.io/docs/develop/connect-local-servers)) |
 | Cursor | same `mcpServers` block in `~/.cursor/mcp.json` or `.cursor/mcp.json` ([docs](https://cursor.com/docs/mcp)) |
-| VS Code (Copilot) | workspace-root `.mcp.json` or Copilot user `mcp-config.json`: `{"mcpServers": {"pcmcp": {"type": "stdio", "command": "pcmcp", "args": ["mcp"]}}}` ([docs](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)) |
-| Codex | `~/.codex/config.toml`: `[mcp_servers.pcmcp]` with `command = "pcmcp"` and `args = ["mcp"]` ([docs](https://developers.openai.com/codex/mcp)) |
-| Anything else | run `pcmcp mcp` as a stdio server, or use the HTTP mode below |
+| VS Code (Copilot) | workspace-root `.mcp.json` or Copilot user `mcp-config.json`: `{"mcpServers": {"pcmcp": {"type": "stdio", "command": "pcmcp", "args": ["mcp", "--allow-root", "/path/to/folder"]}}}` ([docs](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)) |
+| Codex | `~/.codex/config.toml`: `[mcp_servers.pcmcp]` with `command = "pcmcp"` and `args = ["mcp", "--allow-root", "/path/to/folder"]` ([docs](https://developers.openai.com/codex/mcp)) |
+| Anything else | run `pcmcp mcp` (or `pcmcp mcp --allow-root /path/to/folder`) as a stdio server, or use the HTTP mode below |
 
-Using `uvx` instead of an installed command: `"command": "uvx", "args": ["pcmcp", "mcp"]`.
+Using `uvx` instead of an installed command: `"command": "uvx", "args": ["pcmcp", "mcp", "--allow-root", "/path/to/folder"]` (or `["pcmcp", "mcp"]` without folder access).
 
 If your app says it can't find `pcmcp`, put the full path in `command` instead. Run `which pcmcp` (or `which uvx`) in a terminal to get it. Some apps don't see your terminal's PATH.
 
@@ -52,7 +53,7 @@ For clients that connect to a URL instead of launching a command:
 
 ```bash
 export PCMCP_HTTP_TOKEN="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
-pcmcp mcp --http --port 8765      # http://127.0.0.1:8765/mcp
+pcmcp mcp --http --port 8765 --allow-root /path/to/folder      # http://127.0.0.1:8765/mcp
 ```
 
 Safe by default: binds to 127.0.0.1 only, every request needs `Authorization: Bearer <token>`, Host and Origin headers are checked, no sessions, and the same owner gates apply as over stdio. `--allow-host` and `--allow-origin` add extra accepted Host and Origin values. The Origin check only applies when a request carries an Origin header (browsers send one; most non-browser clients and some proxies or tunnels do not), so it protects against web pages, not against other programs. The bearer token is the real access control. Anyone with the URL and token can call the tools, so keep the token secret and use TLS. Check it with `python3 -m pcmcp_swarm.mcp_http_selftest`.
