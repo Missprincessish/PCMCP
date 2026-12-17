@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sys
 
-from . import connectors, telemetry
+from . import connectors
 from .connectors import ConnectorError
 from .connectors.mcp_client import PRESETS
 from .engine import Engine
@@ -243,18 +243,6 @@ def cmd_service_plist(args):
     print(msg + xml)
 
 
-def cmd_telemetry(args):
-    eng, cfg = _engine(args)
-    try:
-        if args.action == "rotate-id":
-            print("new install id:", telemetry.rotate_install_token(eng.paths))
-            return
-        p = telemetry.preview(cfg, eng.paths, eng, _version())
-        _out(args, p, json.dumps(p, indent=2) + "\n\nThis older consent preview is NOT what usage reporting sends. See `pcmcp analytics reporting preview` for the real reports.")
-    finally:
-        eng.close()
-
-
 def cmd_reporting(args):
     from . import reporting
     paths = config_mod.data_paths(config_mod.load(args.config))
@@ -332,4 +320,3 @@ def add_parser(sub):
     s = p("service-plist", cmd_service_plist, "print (do not install) a macOS LaunchAgent that starts the local API at login")
     s.add_argument("--port", type=int, default=None); s.add_argument("--origin", action="append"); s.add_argument("--allow-manage", action="store_true")
     s = p("reporting", cmd_reporting, "usage reporting: status, on, off, or preview the exact event"); s.add_argument("action", choices=["status", "on", "off", "preview", "history"], nargs="?", default="status")
-    s = p("telemetry", cmd_telemetry, "opt-in usage telemetry: local preview only"); s.add_argument("action", choices=["preview", "rotate-id"], nargs="?", default="preview")
