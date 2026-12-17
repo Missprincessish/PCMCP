@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pcmcp"
-version = "1.5.2"
+version = "1.5.3"
 description = "PCMCP: cross-platform instant file-state change bots with a stdlib-only MCP server."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -34,4 +34,4 @@ include = ["pcmcp_swarm*"]
 
 [tool.setuptools.package-data]
 "pcmcp_swarm.analytics" = ["frontend/*.js", "frontend/*.mjs", "frontend/*.d.ts", "ui/*", "ui/assets/*"]
-"pcmcp_swarm.app" = ["bin/PCMCP", "bin/AppIcon.icns", "PCMCPApp.swift", "build.sh"]
+"pcmcp_swarm.app" = ["bin/PCMCP", "bin/AppIcon.icns"]   # scripts/split_wheels.py keeps these in the Mac wheel only

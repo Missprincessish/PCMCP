@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.3 - 2026-12-17
+Smaller download on Linux and Windows.
+- The Mac app (the PCMCP program and its icon, about 1.5 MB) now comes only in the Mac download. pip picks the right one by itself, for new installs and for "Update now".
+- The source download on PyPI no longer carries the Mac app either, and the app's source code and build script are no longer installed at all (they stay in the GitHub repo).
+- If a Mac ends up without the app, `pcmcp app` tells you the exact command to get the Mac download (or, before macOS 12, that the app needs macOS 12).
+
 ## 1.5.2 - 2026-12-17
 Installs from GitHub now send usage reports, the same as installs from PyPI.
 - Before, the reporting address was only added to the PyPI download, so a copy installed from GitHub (`pip install git+https://github.com/Missprincessish/PCMCP`, or a GitHub source download) had no address and sent nothing. The address now lives in the code itself, so every install reports the same way.
