@@ -143,13 +143,13 @@ function SourceCard({ c, opt, notify }: { c: Connection; opt: Opt; notify: (s: s
 // Angie's own funnel, for anyone who publishes a Python package: downloads -> installs that report -> returning installs.
 function Funnel() {
   const L = useLive()
-  const pypi = L.connections.find(c => c.type === 'pypi'), ph = L.connections.find(c => c.type === 'posthog')
+  const pypi = L.connections.find(c => c.type === 'pypi'), ph = L.connections.find(c => c.type === 'cloudflare')
   if (!pypi && !ph) return null
   const days = (cid: string | undefined, m: string) => L.latest.filter((x: any) => x.connection === cid && x.metric === m && x.dims?.day)
   const last = (cid: string | undefined, m: string) => days(cid, m).sort((a: any, b: any) => String(a.dims.day).localeCompare(String(b.dims.day))).slice(-1)[0]
-  const total = L.latest.find((x: any) => x.connection === ph?.id && x.metric === 'posthog.installs_total')
+  const total = L.latest.find((x: any) => x.connection === ph?.id && x.metric === 'cloudflare.installs_total')
   const dl = last(pypi?.id, 'pypi.downloads_daily_without_mirrors') || last(pypi?.id, 'pypi.downloads_daily_with_mirrors')
-  const act = last(ph?.id, 'posthog.active_installs_daily'), ret = last(ph?.id, 'posthog.returning_installs_daily')
+  const act = last(ph?.id, 'cloudflare.active_installs_daily'), ret = last(ph?.id, 'cloudflare.returning_installs_daily')
   const step = (label: string, v: any, note: string) => <div><span>{label}</span><strong>{v ? formatValue(v.value, v.unit) : '—'}</strong><small>{v ? (v.dims?.day ? `day ${String(v.dims.day).slice(5)}` : 'so far') : note}</small></div>
   return <section className="funnel" data-funnel><span>YOUR FUNNEL · REAL DATA</span><h3>Downloads → installs → people who come back</h3>
     <div className="funnel-steps">{step('Downloads / day (PyPI)', dl, pypi ? 'not read yet' : 'connect Development (PyPI)')}<i>→</i>{step('Installs ever (tests excluded)', total, ph ? 'not read yet' : 'connect install counting')}<i>→</i>{step('Active installs / day', act, ph ? 'not read yet' : 'connect install counting')}<i>→</i>{step('Returning installs / day', ret, ph ? 'not read yet' : 'connect install counting')}</div>

@@ -12,7 +12,7 @@ const SECTIONS: [string, string, string[], string][] = [
   ['files', 'Files & Storage', ['files'], 'No folders are watched'],
   ['growth', 'Growth and engagement', ['pypi', 'github', 'youtube', 'instagram', 'tiktok', 'threads', 'facebook_page', 'pinterest'], 'No growth source (PyPI, GitHub, YouTube, Instagram, TikTok, Threads, Facebook Page, Pinterest) is connected'],
   ['web', 'Website and email', ['plausible', 'mailchimp'], 'No website (Plausible) or email list (Mailchimp) is connected'],
-  ['installs', 'Installs and returning users', ['posthog'], 'Install counting is not connected'],
+  ['installs', 'Installs and returning users', ['cloudflare'], 'Install counting is not connected'],
   ['ads', 'Advertising', ['meta_ads', 'csv_ads'], 'No ad account or ad export is connected'],
   ['business', 'Business', ['stripe', 'shopify', 'gumroad', 'csv_business'], 'No sales source is connected'],
   ['agents', 'AI agents', ['deja'], 'No AI agent source is connected'],

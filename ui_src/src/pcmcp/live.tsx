@@ -44,7 +44,7 @@ const NAMES: Record<string, string> = {
   'disk.free_bytes': 'Disk free', 'disk.used_percent': 'Disk used', 'cpu.load_1m': 'CPU load (1 min)', 'memory.available_bytes': 'Memory available',
   'pcmcp.bots_ops_total': 'Bot operations', 'pcmcp.bots_errors_total': 'Bot errors', 'pcmcp.bots_problem_count': 'Bots flagged',
   'pypi.downloads_daily_with_mirrors': 'Downloads/day (incl. mirrors)', 'pypi.downloads_daily_without_mirrors': 'Downloads/day (excl. mirrors)',
-  'posthog.active_installs_daily': 'Active installs/day', 'posthog.returning_installs_daily': 'Returning installs/day', 'posthog.new_installs_daily': 'New installs/day', 'posthog.installs_total': 'Installs ever reported (tests excluded)',
+  'cloudflare.active_installs_daily': 'Active installs/day', 'cloudflare.returning_installs_daily': 'Returning installs/day', 'cloudflare.new_installs_daily': 'New installs/day', 'cloudflare.installs_total': 'Installs ever reported (tests excluded)',
   'github.release_asset_downloads': 'Release file downloads',
   'agents.sessions': 'Sessions, all agents', 'agents.messages': 'Messages, all agents', 'agents.sessions_by_agent': 'Sessions', 'agents.messages_by_agent': 'Messages',
   'agents.sessions_by_project': 'Sessions in project', 'agents.memory_recalls': 'Memory recalls (deja)',
@@ -159,16 +159,16 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         value: Number(x.total).toLocaleString('en-US'), stale: !isFresh(c) }))
       const gh = (fresh ? totals : []).filter((x: any) => x.source === 'github_release_assets').map((x: any) => ({
         label: `GitHub release-asset downloads (separate source) · as of ${String(x.saved_through).slice(5)}`, value: Number(x.total).toLocaleString('en-US'), stale: false }))
-      const ph = gConnections.find(x => x.type === 'posthog')
+      const ph = gConnections.find(x => x.type === 'cloudflare')
       const usage = (n: string) => {
         const rows = ph && isFresh(ph) ? gLatest.filter((x: any) => x.connection === ph.id && x.metric === n).sort((a: any, b: any) => String(a.dims?.day).localeCompare(String(b.dims?.day))) : []
         const fmt = (x: any) => ({ label: metricLabel(n) + day(x), value: formatValue(x.value, x.unit), stale: false })
         return rows.length ? { latest: fmt(rows[rows.length - 1]), older: rows.slice(0, -1).reverse().map(fmt) }
           : { latest: { label: metricLabel(n), value: 'Not connected', stale: true }, older: [] as any[] }
       }
-      const act = usage('posthog.active_installs_daily'), ret = usage('posthog.returning_installs_daily')
-      const totalInst = ph && isFresh(ph) ? gLatest.find((x: any) => x.connection === ph.id && x.metric === 'posthog.installs_total') : undefined
-      const core = [...tl.filter((x: any) => x.incl), ...(totalInst ? [{ label: metricLabel('posthog.installs_total'), value: formatValue(totalInst.value, totalInst.unit), stale: false }] : []), act.latest, ret.latest]
+      const act = usage('cloudflare.active_installs_daily'), ret = usage('cloudflare.returning_installs_daily')
+      const totalInst = ph && isFresh(ph) ? gLatest.find((x: any) => x.connection === ph.id && x.metric === 'cloudflare.installs_total') : undefined
+      const core = [...tl.filter((x: any) => x.incl), ...(totalInst ? [{ label: metricLabel('cloudflare.installs_total'), value: formatValue(totalInst.value, totalInst.unit), stale: false }] : []), act.latest, ret.latest]
       return [...core, ...tl.filter((x: any) => !x.incl), ...gh, ...act.older, ...ret.older, ...out].map(({ label, value, stale }: any) => ({ label, value, stale }))
     }
     return out
