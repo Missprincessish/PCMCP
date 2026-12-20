@@ -31,7 +31,7 @@ class T(unittest.TestCase):
         finally: sys.stdout = old
         self.assertEqual(out.getvalue(), "")                                          # never stdout
         t = err.getvalue()
-        for need in ("ON by default", "pseudonymous", "Also sent with every report", "request ID", "DO_NOT_TRACK", "nothing is sent anywhere"): self.assertIn(need, t)
+        for need in ("ON by default", "pseudonymous", "Also sent with every report", "the day it is for", "DO_NOT_TRACK", "nothing is sent anywhere"): self.assertIn(need, t)
         self.assertNotIn("anonymous.", t.split("pseudonymous")[0][-5:])
         self.assertTrue(R.active(self.paths)); st = R.status(self.paths)
         self.assertEqual((st["choice"], st["choice_source"], st["notice_shown"]), (None, "default (on)", True))
@@ -71,12 +71,13 @@ class T(unittest.TestCase):
         R.record(self.paths, "status", True, day=D2)
         self.assertEqual(R.send_if_due(self.paths, "1.3.0", transport=self.tr, now=1), "sent")
         b = self.sent[0]
-        self.assertEqual(set(b), {"event", "uuid", "distinct_id", "properties", "timestamp", "options"})
-        self.assertEqual(b["options"], {"process_person_profile": False})
+        self.assertEqual(set(b), {"event", "uuid", "distinct_id", "day", "properties", "timestamp"})   # BP-1.8 §4.1 only
+        self.assertEqual(b["day"], D1)
         self.assertRegex(b["uuid"], r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
         pr = b["properties"]
         self.assertEqual(pr["command_counts"], {"mcp": 2, "status": 1}); self.assertEqual((pr["ok"], pr["error"]), (2, 1))   # day 1 only, not merged with day 2
-        self.assertEqual(set(pr), {"pcmcp_version", "python_minor", "os_family", "command_counts", "ok", "error", "$geoip_disable", "$lib"})
+        self.assertEqual(set(pr), {"pcmcp_version", "python_minor", "os_family", "ci", "command_counts", "ok", "error", "tool_counts", "error_counts"})
+        self.assertEqual((pr["tool_counts"], pr["error_counts"]), ({}, {"mcp": 1}))   # CLI error counted under the command name
         self.assertRegex(b["distinct_id"], r"^[0-9a-f]{32}$")
         R.record(self.paths, "mcp", True, day=D1)                                    # day 1 already reported: not counted again
         self.assertEqual(R.send_if_due(self.paths, "1.3.0", transport=self.tr, now=2), "sent")
@@ -257,6 +258,78 @@ class T(unittest.TestCase):
         r2 = subprocess.run([sys.executable, "-m", "pcmcp_swarm", "mcp"], input=req + "\n", capture_output=True, text=True, env=env, timeout=30, cwd=str(Path(R.__file__).parents[2]))
         self.assertEqual(len([l for l in r2.stdout.splitlines() if l.strip()]), 1)    # notice not repeated
 
+
+    # ---- BP-1.8 R14/R15: tool and error counts, ci flag, os mapping ----
+    def test_tool_and_error_counts_by_name_only(self):
+        R.acknowledge(self.paths, "on")
+        D = "2026-12-18"
+        R.record(self.paths, "mcp_tool", True, day=D, tool="swarm_status")
+        R.record(self.paths, "mcp_tool", True, day=D, tool="swarm_status")
+        R.record(self.paths, "mcp_tool", False, day=D, tool="swarm_scan")
+        R.record(self.paths, "mcp_tool", False, day=D, tool="Not A Name")      # bad names are never stored
+        R.record(self.paths, "status", False, day=D)
+        self.assertEqual(R.send_if_due(self.paths, "1.6.0", transport=self.tr, now=1), "sent")
+        pr = self.sent[0]["properties"]
+        self.assertEqual(pr["tool_counts"], {"swarm_status": 2, "swarm_scan": 1})
+        self.assertEqual(pr["error_counts"], {"swarm_scan": 1, "mcp_tool": 1, "status": 1})
+        self.assertEqual(pr["command_counts"], {"mcp_tool": 4, "status": 1})
+
+    def test_old_bucket_without_tools_reads_empty(self):
+        R.acknowledge(self.paths, "on")
+        st = json.loads((self.paths["analytics"] / "reporting.json").read_text())
+        st["counts"] = {"2026-12-18": {"commands": {"status": 1}, "ok": 1, "error": 0}}    # written by 1.5.x
+        (self.paths["analytics"] / "reporting.json").write_text(json.dumps(st))
+        self.assertEqual(R.send_if_due(self.paths, "1.6.0", transport=self.tr, now=1), "sent")
+        pr = self.sent[0]["properties"]
+        self.assertEqual((pr["tool_counts"], pr["error_counts"]), ({}, {}))
+
+    def test_on_use_passes_the_tool_name(self):
+        R.acknowledge(self.paths, "on")
+        R.on_use(self.paths, False, transport=self.tr, background=False, today="2026-12-18", tool="swarm_undo")
+        pr = self.sent[-1]["properties"]
+        self.assertEqual((pr["tool_counts"], pr["error_counts"]), ({"swarm_undo": 1}, {"swarm_undo": 1}))
+
+    def test_mcp_handle_sends_known_tool_name_or_other(self):
+        from pcmcp_swarm import mcp_server
+        calls = []
+        with mock.patch.object(R, "on_use", side_effect=lambda *a, **k: calls.append(k.get("tool"))):
+            mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "swarm_status", "arguments": {}}})
+            mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "/Users/me/secret", "arguments": {}}})
+        self.assertEqual(calls, ["swarm_status", "other"])
+        self.assertIn("swarm_status", mcp_server.HANDLERS)
+
+    def test_ci_flag_reads_only_the_listed_variables(self):
+        names = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TRAVIS", "JENKINS_URL", "TF_BUILD", "CODEBUILD_BUILD_ID", "TEAMCITY_VERSION")
+        clean = {k: v for k, v in os.environ.items() if k not in names}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertFalse(R._ci())
+            for n in names:
+                with mock.patch.dict(os.environ, {n: "1"}):
+                    self.assertTrue(R._ci(), n)
+            with mock.patch.dict(os.environ, {"CI": ""}):
+                self.assertFalse(R._ci())                          # set but empty is not CI
+            with mock.patch.dict(os.environ, {"MY_CI_THING": "1"}):
+                self.assertFalse(R._ci())
+
+    def test_unknown_os_is_sent_as_other(self):
+        with mock.patch("platform.system", return_value="FreeBSD"):
+            self.assertEqual(R._first_props("1.6.0")["os_family"], "other")
+        for name in ("Darwin", "Linux", "Windows"):
+            with mock.patch("platform.system", return_value=name):
+                self.assertEqual(R._os_family(), name)
+
+    def test_notice_lines_match_blueprint_word_for_word(self):          # §14 A9 / §5.5
+        self.assertEqual(R.NOTICE_VERSION, 3)
+        self.assertEqual(R.FIELDS["tool_counts"], "how many times each PCMCP tool ran today, by tool name only")
+        self.assertEqual(R.FIELDS["error_counts"], "which PCMCP tool or command had an error today, and how many times. Never the error text")
+        self.assertEqual(R.FIELDS["ci"], "yes or no: is this running on a build robot (like GitHub Actions)")
+        self.assertEqual(list(R.FIELDS)[-4:], ["ok_and_error", "tool_counts", "error_counts", "ci"])
+        self.assertIn("and the day it is for", R.NOTICE_TEXT)
+        self.assertNotIn("request ID, attempt number and headers", R.NOTICE_TEXT)
+        self.assertEqual(R.DESTINATION["name"], "PCMCP's own server (on Cloudflare)")
+        self.assertIn("command and tool counts;", R.MCP_NOTICE)
+        with mock.patch.object(R, "DESTINATION", {"host": "http://127.0.0.1:1", "token": "x"}):
+            self.assertEqual(R.receiver_name(), "PCMCP's own server")
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,7 @@ class T(unittest.TestCase):
         self.assertEqual(R.launch(self.paths, "9.9", transport=self.tr), "not-due")      # never twice for the same ID
         self.assertEqual(len(self.sent), 1)
         p = self.sent[0]["properties"]
-        self.assertEqual(set(p), {"pcmcp_version", "python_minor", "os_family", "installer", "install_source", "$geoip_disable", "$lib"})
+        self.assertEqual(set(p), {"pcmcp_version", "python_minor", "os_family", "installer", "install_source", "ci"})
         self.assertEqual(self.sent[0]["distinct_id"], json.loads((self.paths["analytics"] / "reporting.json").read_text())["install_id"])
 
     def test_first_report_precedes_the_daily_event_and_daily_still_gated_by_commands(self):

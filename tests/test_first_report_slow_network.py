@@ -62,7 +62,7 @@ class _SlowFirstReceiver:
 
     @property
     def destination(self):
-        return {"host": f"http://127.0.0.1:{self.srv.server_port}", "token": "phc_TESTONLY", "name": "LoopbackMock"}
+        return {"host": f"http://127.0.0.1:{self.srv.server_port}", "token": "pcmcp_ingest_TESTONLY", "name": "LoopbackMock"}
 
     def close(self):
         self.srv.shutdown()

@@ -16,7 +16,7 @@ class Empty(BaseHTTPRequestHandler):
 class T(unittest.TestCase):
     def test_real_host_blocked_under_tests(self):
         # PYTEST_CURRENT_TEST or PCMCP_NO_REAL_REPORTS makes a real destination unreachable; no network call may happen
-        dest = {"host": "https://us.i.posthog.com", "token": "x", "name": "PostHog (US cloud)"}
+        dest = {"host": "https://pcmcp-analytics.example.workers.dev", "token": "x", "name": "PCMCP's own server (on Cloudflare)"}
         with mock.patch.object(reporting, "DESTINATION", dest), mock.patch.dict(os.environ, {"PCMCP_NO_REAL_REPORTS": "1"}), \
              mock.patch("urllib.request.urlopen", side_effect=AssertionError("network used")):
             self.assertEqual(reporting._post_v1({"uuid": "u"}, "r", 1), "rejected:test_guard")

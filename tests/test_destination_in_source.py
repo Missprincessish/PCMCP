@@ -1,4 +1,4 @@
-"""GitHub installs must report like PyPI installs: the PostHog destination lives in the source, not only in the PyPI build.
+"""GitHub installs must report like PyPI installs: the destination (PCMCP's own Cloudflare Worker, BP-1.8) lives in the source, not only in the PyPI build.
 Before 1.5.2 the release workflow wrote it in at build time, so every GitHub install had DESTINATION = None and sent nothing."""
 import json
 import os
@@ -18,11 +18,13 @@ SRC = (ROOT / "pcmcp_swarm" / "analytics" / "reporting.py").read_text()
 
 
 class DestinationInSource(unittest.TestCase):
-    def test_source_has_the_posthog_destination(self):
+    def test_source_has_the_cloudflare_destination(self):
         line = re.search(r"^DESTINATION = (.*)$", SRC, re.M).group(1)
         self.assertNotEqual(line.strip(), "None")
-        self.assertIn('"host": "https://us.i.posthog.com"', line)
-        self.assertRegex(line, r'"token": "phc_[A-Za-z0-9]+"')
+        self.assertRegex(line, r'"host": "https://pcmcp-analytics\.[a-z0-9-]+\.workers\.dev"')
+        self.assertRegex(line, r'"token": "pcmcp_ingest_[0-9a-f]{32}"')
+        self.assertNotIn("posthog", SRC.lower())          # R1: nothing in the sender points at PostHog any more
+        self.assertEqual(R.DESTINATION["name"], "PCMCP's own server (on Cloudflare)")
 
     def test_release_does_not_rewrite_the_destination(self):
         wf = (ROOT / ".github" / "workflows" / "pypi.yml").read_text()

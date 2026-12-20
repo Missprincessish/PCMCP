@@ -22,7 +22,7 @@ from pcmcp_swarm.analytics.engine import Engine
 
 
 class _FakeCaptureServer:
-    """Loopback PostHog capture-v1 receiver for deterministic tests."""
+    """Loopback receiver following the Worker reply contract (BP-1.8 §5.1) for deterministic tests."""
 
     def __init__(self, statuses=None, delay: float = 0.0, gate: threading.Event | None = None):
         self.seen = []
@@ -67,7 +67,7 @@ class _FakeCaptureServer:
 
     @property
     def destination(self) -> dict:
-        return {"host": f"http://127.0.0.1:{self.srv.server_port}", "token": "phc_TESTONLY", "name": "TestPostHog"}
+        return {"host": f"http://127.0.0.1:{self.srv.server_port}", "token": "pcmcp_ingest_TESTONLY", "name": "TestWorker"}
 
     def events(self) -> list[dict]:
         with self.lock:
@@ -390,7 +390,7 @@ class EntryPointReportingTests(unittest.TestCase):
             cap.close()
 
         # 2) Offline capture destination (unreachable loopback port): CLI returns quickly and preserves outbox
-        offline_dest = {"host": "http://127.0.0.1:1", "token": "phc_TESTONLY", "name": "OfflineTest"}
+        offline_dest = {"host": "http://127.0.0.1:1", "token": "pcmcp_ingest_TESTONLY", "name": "OfflineTest"}
         with mock.patch.object(R, "DESTINATION", offline_dest), \
              mock.patch.object(R, "CLI_WAIT_BUDGET", 0.15), \
              mock.patch.object(R, "IMMEDIATE_RETRY_DELAY", 0.01), \

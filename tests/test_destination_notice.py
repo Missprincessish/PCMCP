@@ -12,11 +12,11 @@ class T(unittest.TestCase):
         self.assertIn("no reporting destination", R.no_dest_note())
         self.assertNotIn("Reports go to", R.NOTICE_TEXT)
     def test_destination_names_receiver_and_drops_no_dest_line(self):
-        R.DESTINATION = {"host": "https://us.i.posthog.com", "token": "x", "name": "PostHog (US cloud)"}
+        R.DESTINATION = {"host": "https://pcmcp-analytics.example.workers.dev", "token": "x", "name": "PCMCP's own server (on Cloudflare)"}
         with mock.patch.object(R, "running_from_source", return_value=False), mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PCMCP_NO_REAL_REPORTS", None); os.environ.pop("PYTEST_CURRENT_TEST", None)
             t = R.notice_text(); note = R.no_dest_note()
-        self.assertIn("Reports go to PostHog (US cloud)", t)
+        self.assertIn("Reports go to PCMCP's own server (on Cloudflare)", t)
         self.assertIn("pseudonymous, not anonymous", t)
         self.assertNotIn("no reporting destination", t + note)
         self.assertFalse(t.startswith("anonymous"))
