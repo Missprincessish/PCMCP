@@ -8,9 +8,9 @@ from pcmcp_swarm.analytics.engine import Engine
 
 class Empty(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
-    def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
-        b = json.dumps({"results": [], "columns": ["distinct_id", "d"]}).encode()
+    def do_GET(self):                     # the Worker's /v1/stats with no reports at all: one zero day, total 0
+        b = json.dumps({"range": 90, "hide_ci": True, "generated_at": "2026-12-20T10:00:00Z", "total_installs": 0, "hidden_ci_installs": 0,
+                        "days": [{"day": "2026-12-20", "active": 0, "new": 0, "returning": 0}]}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
 class T(unittest.TestCase):
@@ -31,10 +31,10 @@ class T(unittest.TestCase):
             cfg = {"data_dir": str(tmp / "data"), "analytics": {}}; (tmp / "data").mkdir()
             paths = config_mod.data_paths(cfg); paths["analytics"].mkdir(parents=True, exist_ok=True)
             eng = Engine(cfg, paths)
-            c = eng.add("posthog", "ph", {"project_id": "1", "api_base": "http://127.0.0.1:%d" % srv.server_port},
-                        secret={"type": "env", "name": "PH_TEST_KEY2"}, metrics=["posthog.active_installs_daily"])
+            c = eng.add("cloudflare", "cf", {"api_base": "http://127.0.0.1:%d" % srv.server_port},
+                        secret={"type": "env", "name": "PH_TEST_KEY2"}, metrics=["cloudflare.active_installs_daily"])
             r = eng.collect(c["id"]); self.assertEqual(r[0]["status"], "ok", r)
-            h = eng.history(c["id"], "posthog.active_installs_daily", 10)
+            h = eng.history(c["id"], "cloudflare.active_installs_daily", 10)
             self.assertEqual([x["value"] for x in h], [0]); eng.close()
         finally:
             srv.shutdown()

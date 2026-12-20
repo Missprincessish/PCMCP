@@ -1,4 +1,5 @@
 import io, os, unittest
+from pathlib import Path
 from unittest import mock
 from pcmcp_swarm.analytics import reporting as R
 
@@ -21,7 +22,8 @@ class T(unittest.TestCase):
         self.assertNotIn("no reporting destination", t + note)
         self.assertFalse(t.startswith("anonymous"))
     def test_connector_query_excludes_proof_ids(self):
-        import inspect
-        from pcmcp_swarm.analytics.connectors import posthog
-        self.assertIn("startsWith(distinct_id", inspect.getsource(posthog))
+        # the exclusion now lives in the Worker's stats query (BP-1.8 §5.3); the owner connector only reads its result
+        src = (Path(__file__).resolve().parents[1] / "analytics-worker" / "src" / "index.ts").read_text()
+        self.assertIn("'pcmcp-proof-'", src)
+        self.assertIn("'local_editable','local_file','not_installed_or_unreadable'", src)
 if __name__ == "__main__": unittest.main()

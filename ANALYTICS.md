@@ -69,3 +69,21 @@ Connector HTTP calls refuse redirects, so a credential is only ever sent to the 
 - Rules write receipts. They never run actions.
 - Secrets live in env/file/keychain references, are not stored in connection files, and are redacted from receipts.
 - GitHub clones/views are not downloads; GitHub does not report source-archive downloads at all.
+
+## PCMCP's own usage reports: server and owner dashboard (BP-1.8, 1.6.0)
+Reports from PCMCP copies (see README, "Usage reporting") go to a Cloudflare Worker in `analytics-worker/` with a D1
+database: `POST /v1/events` (public ingest token, size cap, rate limit, strict field checks, each report stored at most once
+by its uuid), `GET /v1/stats` (private, needs the dashboard key in the `X-Dash-Key` header) and `/dash` (an empty page that
+asks for the key; the key stays in that browser only). The Worker stores no IP, country or headers and has logging off.
+Test installs (proof IDs, copies installed from a local file or a source folder) are always left out of the counts.
+
+- Owner connector: `cloudflare` (`pcmcp_swarm/analytics/connectors/cloudflare.py`) reads `/v1/stats?range=90&hide_ci=1`
+  with the key from the Keychain (service `pcmcp-analytics-dash`, account `angie`) and stores one sample per day.
+- See the key: `pcmcp analytics dashboard-key`.
+- Rotate the key: make a new random key (`python3 -c "import secrets; print(secrets.token_hex(32))"`), run
+  `npx wrangler secret put DASH_KEY` in `analytics-worker/` and paste it, then update the Keychain item:
+  `security add-generic-password -U -s pcmcp-analytics-dash -a angie -w` (it asks for the new key). Old browser tabs will
+  ask for the key again.
+- Worker checks: `cd analytics-worker && npm install && npx vitest run`. Deploy: `npx wrangler deploy`.
+- History import (PostHog → D1, safe to run again): `python3 analytics-worker/scripts/import_history.py <export.jsonl> <out.sql>`
+  then `npx wrangler d1 execute pcmcp-analytics --remote --file <out.sql>`.

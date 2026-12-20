@@ -57,10 +57,14 @@ class T(unittest.TestCase):
             srv.shutdown()
 
     def test_same_metric_shape_as_posthog(self):
+        # the retired posthog connector's metrics (now in TRASH/), copied here so the UI and saved history keep their meaning
         from pcmcp_swarm.analytics import connectors
-        cf, ph = connectors.get("cloudflare"), connectors.get("posthog")
+        old = [("active_installs_daily", "installs", "gauge", "Installs that reported use on a UTC day (reporting installs only, not people, not downloads)"),
+               ("returning_installs_daily", "installs", "gauge", "Of those, installs that had also reported on an earlier day (since reporting began)"),
+               ("new_installs_daily", "installs", "gauge", "Of those, installs reporting for the first time that day"),
+               ("installs_total", "installs", "gauge", "Different installs that have ever reported (test installs excluded)")]
         strip = lambda ms: [(m["name"].split(".", 1)[1], m["unit"], m["kind"], m["description"]) for m in ms]
-        self.assertEqual(strip(cf.metrics({})), strip(ph.metrics({})))
+        self.assertEqual(strip(connectors.get("cloudflare").metrics({})), old)
 
     def test_no_key_means_not_connected(self):
         tmp = Path(tempfile.mkdtemp()); cfg, paths, eng = _engine(tmp)

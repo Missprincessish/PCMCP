@@ -59,4 +59,4 @@ def all_types() -> list:
 
 
 def _load_all():
-    from . import local, github, youtube, mcp_client, pypi, filewatch, posthog, cloudflare, deja, social, social2, csvimport  # noqa: F401
+    from . import local, github, youtube, mcp_client, pypi, filewatch, cloudflare, deja, social, social2, csvimport  # noqa: F401

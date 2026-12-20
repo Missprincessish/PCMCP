@@ -77,7 +77,7 @@ class Store:
         cutoff = (parse_iso(now_iso()) - _dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         # Adoption history is the point of keeping a local copy (pypistats forgets after about 180 days), so these
         # daily aggregate counts are exempt from pruning. They hold no personal data and no file information.
-        n = self.db.execute("DELETE FROM samples WHERE ts<? AND metric NOT LIKE 'pypi.downloads_%' AND metric NOT LIKE 'posthog.%' AND metric NOT LIKE 'cloudflare.%' "
+        n = self.db.execute("DELETE FROM samples WHERE ts<? AND metric NOT LIKE 'pypi.downloads_%' AND metric NOT LIKE 'cloudflare.%' "
                             "AND metric NOT IN ('github.release_asset_downloads')", (cutoff,)).rowcount
         self.db.commit()
         return n

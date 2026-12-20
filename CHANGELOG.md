@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0 - unreleased
+Usage reports now go to PCMCP's own server instead of PostHog.
+- Reports are sent to a small Cloudflare Worker with its own database, run by the PCMCP developer. It stores no IP address, country or headers and keeps no request logs. The ingest token in the code is public by design and can only add reports.
+- Each daily report now also says how many times each PCMCP tool ran (tool names only), which tool or command had an error and how many times (never the error text), and whether it runs on a build robot. The first-run notice lists these (notice version 3, shown once again to people who have reporting on).
+- The developer's dashboard reads the new server: `pcmcp analytics dashboard-key` prints the owner's private dashboard key from the macOS Keychain. The PostHog reader is retired; the usage history from PostHog was copied over.
+- Opt-out (`DO_NOT_TRACK=1`, `PCMCP_TELEMETRY=0`, `pcmcp analytics reporting off`) is unchanged. Versions up to 1.5.2 keep sending to PostHog until they are upgraded.
+
 ## 1.5.2 - 2026-12-17
 Installs from GitHub now send usage reports, the same as installs from PyPI.
 - Before, the reporting address was only added to the PyPI download, so a copy installed from GitHub (`pip install git+https://github.com/Missprincessish/PCMCP`, or a GitHub source download) had no address and sent nothing. The address now lives in the code itself, so every install reports the same way.
