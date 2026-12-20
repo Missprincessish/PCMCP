@@ -284,6 +284,17 @@ def cmd_reporting(args):
     print(json.dumps(st, indent=2))
 
 
+def cmd_dashboard_key(args):
+    """Print the private dashboard key for PCMCP's own usage-report server (BP-1.8 §5.4), from the macOS Keychain
+    (service pcmcp-analytics-dash, account angie). It is only ever printed here, on the owner's own screen."""
+    from ..secret_store import get_secret
+    try:
+        key = get_secret({"type": "keychain", "service": "pcmcp-analytics-dash", "account": "angie"})
+    except Exception:
+        key = ""
+    print(key if key else "No dashboard key on this computer.")
+
+
 import argparse as _argparse
 argparse_SUPPRESS = _argparse.SUPPRESS
 
@@ -332,4 +343,5 @@ def add_parser(sub):
     s = p("service-plist", cmd_service_plist, "print (do not install) a macOS LaunchAgent that starts the local API at login")
     s.add_argument("--port", type=int, default=None); s.add_argument("--origin", action="append"); s.add_argument("--allow-manage", action="store_true")
     s = p("reporting", cmd_reporting, "usage reporting: status, on, off, or preview the exact event"); s.add_argument("action", choices=["status", "on", "off", "preview", "history"], nargs="?", default="status")
+    p("dashboard-key", cmd_dashboard_key, "print the private key for PCMCP's own usage-report dashboard (from this Mac's Keychain)")
     s = p("telemetry", cmd_telemetry, "opt-in usage telemetry: local preview only"); s.add_argument("action", choices=["preview", "rotate-id"], nargs="?", default="preview")
