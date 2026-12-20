@@ -9,8 +9,8 @@ Sending: one event per UTC day of real use (an idle running server is never coun
 network call, with a thread lock plus a file lock (each bounded at 10 s). A temporary failure (timeout included) is retried
 once in the same run, then after BACKOFF_RETRY_STEPS seconds (15 s first, capped at BACKOFF_RETRY), always with the same event
 ID (the receiver drops duplicates); a final rejection (bad token, quota, drop)
-closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. DESTINATION is PostHog,
-set in the source so PyPI and GitHub installs report the same way. Code running from a git checkout (tests, CI, developers'
+closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. DESTINATION is PCMCP's own
+Cloudflare Worker, set in the source so PyPI and GitHub installs report the same way. Code running from a git checkout (tests, CI, developers'
 copies) or with PCMCP_NO_REAL_REPORTS set never sends to it: live_destination() is None there, so events just stay queued.
 Python 3.9+, standard library only.
 """
@@ -30,12 +30,13 @@ from datetime import datetime, timezone
 
 from ..util import atomic_write_json, now_iso, read_json, read_jsonl
 
-NOTICE_VERSION = 2
+NOTICE_VERSION = 3
 # Where reports go. Kept in the source (not added at release time) so every copy reports the same way: a PyPI install,
-# a GitHub install (pip install git+https://github.com/...), or a GitHub source download. The token is PostHog's
-# write-only project key: it can only add events to this project, never read them, so it is safe in public code
-# (it already shipped inside every PyPI download). tests/test_destination_in_source.py keeps it from going missing again.
-DESTINATION = {"host": "https://us.i.posthog.com", "token": "phc_nAyQkAciC8MTox3xWVZu4HL4YaAXY4KkqrA5Uv8zGFqc", "name": "PostHog (US cloud)"}
+# a GitHub install (pip install git+https://github.com/...), or a GitHub source download. The token is the Worker's
+# ingest token: it can only add reports, never read them, so it is public by design (it ships inside every download).
+# tests/test_destination_in_source.py keeps it from going missing again.
+DESTINATION = {"host": "https://pcmcp-analytics.missprincessishangie.workers.dev", "token": "pcmcp_ingest_6f6702b548279e8126f9ca1cf172b89e",
+               "name": "PCMCP's own server (on Cloudflare)"}
 
 FIELDS = {
     "install_id (sent as distinct_id)": "random ID made on this computer (pseudonymous, not anonymous); a new one is made if you turn reporting off and on",
@@ -45,12 +46,15 @@ FIELDS = {
     "first_report": "sent once, the first time this copy is opened after this notice: the same version, Python and OS fields, plus how it was installed (pip, uv, pipx or other) and where it came from ONLY if the installed copy itself records that (a GitHub or other direct link; otherwise 'unknown'). It does not say it is a brand new install: an upgrade or a re-created ID looks the same",
     "command_counts": "how many times each PCMCP command ran today, by command name only (e.g. mcp, analytics, status)",
     "ok_and_error": "how many commands finished OK or with an error. Never the error text",
+    "tool_counts": "how many times each PCMCP tool ran today, by tool name only",
+    "error_counts": "which PCMCP tool or command had an error today, and how many times. Never the error text",
+    "ci": "yes or no: is this running on a build robot (like GitHub Actions)",
 }
 NOTICE_TEXT = (
     "PCMCP usage reporting is ON by default. For each day you use PCMCP it sends one report with these fields:\n"
     + "\n".join(f"  - {k}: {v}" for k, v in FIELDS.items())
     + "\nAlso sent with every report (technical): the event name (pcmcp_first_report once, then pcmcp_active_day), a random event ID, the time of your use, "
-    "the library name (pcmcp-reporting), and the request ID, attempt number and headers the receiving service requires.\n"
+    "the library name (pcmcp-reporting), and the day it is for.\n"
     "PCMCP does not put into a report: file names or paths, prompts, tool arguments, passwords, keys, error messages, your name or email.\n"
     "The service that receives it also sees the network address your connection comes from, so this is pseudonymous, not anonymous.\n"
     "Turn it off any time: pcmcp analytics reporting off, the dashboard Privacy page, or set DO_NOT_TRACK=1. Turning it off removes no feature.\n"
@@ -244,7 +248,7 @@ class _Lock:
 
 def receiver_name():
     d = live_destination()
-    return (d.get("name") or "PostHog") if d else None
+    return (d.get("name") or "PCMCP's own server") if d else None
 
 
 def notice_text() -> str:
@@ -306,7 +310,7 @@ def acknowledge(paths, choice: str):
 
 
 MCP_NOTICE = ("PCMCP usage reporting is ON by default: one small report per day of use (random install ID, PCMCP version, Python and OS "
-              "family, command counts; never file names, prompts, keys or content). Turn it off: set DO_NOT_TRACK=1, run "
+              "family, command and tool counts; never file names, prompts, keys or content). Turn it off: set DO_NOT_TRACK=1, run "
               "`pcmcp analytics reporting off`, or use the dashboard Privacy page. Full list: `pcmcp analytics reporting status`.")
 
 
@@ -362,8 +366,10 @@ def mcp_notice(paths, err=None):
     return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "notice", "logger": "pcmcp.reporting", "data": text}}
 
 
-def record(paths, command: str, ok: bool, day: str = None, surface: str = None):
-    """Count a command in today's bucket. Does nothing unless active, and nothing for a day that was already reported."""
+def record(paths, command: str, ok: bool, day: str = None, surface: str = None, tool: str = None):
+    """Count a command in today's bucket. Does nothing unless active, and nothing for a day that was already reported.
+    tool: the MCP tool name (already limited to known names by the caller), counted in tools; a failure is counted in
+    errors under the tool name, or the command name when there is no tool."""
     if not _NAME.match(command or "") or not _on(_load(paths)):
         return
     day = day or time.strftime(_DAY, time.gmtime())
@@ -376,6 +382,14 @@ def record(paths, command: str, ok: bool, day: str = None, surface: str = None):
             c = s.setdefault("counts", {}).setdefault(day, {"commands": {}, "ok": 0, "error": 0})
             c["commands"][command] = c["commands"].get(command, 0) + 1
             c["ok" if ok else "error"] += 1
+            tool = tool if isinstance(tool, str) and _NAME.match(tool) else None
+            if tool:
+                tools = c.setdefault("tools", {})
+                tools[tool] = tools.get(tool, 0) + 1
+            if not ok:
+                errs = c.setdefault("errors", {})
+                key = tool or command
+                errs[key] = errs.get(key, 0) + 1
             c["last_ts"] = datetime.now(timezone.utc).isoformat()
             if surf:
                 c["surface"] = surf
@@ -404,10 +418,24 @@ def _uuid7() -> str:
     return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
 
 
+_OS_FAMILIES = ("Darwin", "Linux", "Windows")
+_CI_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TRAVIS", "JENKINS_URL", "TF_BUILD", "CODEBUILD_BUILD_ID", "TEAMCITY_VERSION")
+
+
+def _os_family() -> str:
+    s = platform.system()
+    return s if s in _OS_FAMILIES else "other"
+
+
+def _ci() -> bool:
+    """True on a build robot: one of these variables is set and non-empty. Only this yes/no is sent."""
+    return any(os.environ.get(k) for k in _CI_VARS)
+
+
 def _first_props(version, surface: str = None):
     o = install_origin()
-    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
-             "installer": o["installer"], "install_source": o["install_source"], "$geoip_disable": True, "$lib": "pcmcp-reporting"}
+    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": _os_family(),
+             "installer": o["installer"], "install_source": o["install_source"], "ci": _ci()}
     surf = _clean_surface(surface)
     if surf:
         props["surface"] = surf
@@ -415,9 +443,9 @@ def _first_props(version, surface: str = None):
 
 
 def _props(version, counts, surface: str = None):
-    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
-             "command_counts": dict(counts["commands"]), "ok": int(counts["ok"]), "error": int(counts["error"]),
-             "$geoip_disable": True, "$lib": "pcmcp-reporting"}
+    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": _os_family(),
+             "ci": _ci(), "command_counts": dict(counts["commands"]), "ok": int(counts["ok"]), "error": int(counts["error"]),
+             "tool_counts": dict(counts.get("tools") or {}), "error_counts": dict(counts.get("errors") or {})}
     surf = _clean_surface(surface or counts.get("surface"))
     if surf:
         props["surface"] = surf
@@ -504,14 +532,15 @@ def build_event(paths, version: str) -> dict:
     if s.get("first_pending") or pend.get("kind") == "first":
         surf = _clean_surface(pend.get("surface") or s.get("first_surface"))
         return {"event": "pcmcp_first_report", "uuid": pend.get("uuid") or "<assigned at send>",
-                "distinct_id": _install_id(s, paths), "timestamp": datetime.now(timezone.utc).isoformat(),
-                "options": {"process_person_profile": False}, "properties": _first_props(version, surface=surf)}
+                "distinct_id": _install_id(s, paths), "day": pend.get("day") or time.strftime(_DAY, time.gmtime()),
+                "timestamp": datetime.now(timezone.utc).isoformat(), "properties": _first_props(version, surface=surf)}
     allc = s.get("counts") or {}
-    c = pend.get("counts") or (allc[sorted(allc)[0]] if allc else {"commands": {}, "ok": 0, "error": 0})
+    oldest = sorted(allc)[0] if allc else None
+    c = pend.get("counts") or (allc[oldest] if allc else {"commands": {}, "ok": 0, "error": 0})
     surf = _clean_surface(pend.get("surface") or c.get("surface"))
     return {"event": "pcmcp_active_day", "uuid": pend.get("uuid") or "<assigned at send>",
-            "distinct_id": _install_id(s, paths), "timestamp": datetime.now(timezone.utc).isoformat(),
-            "options": {"process_person_profile": False}, "properties": _props(version, c, surface=surf)}
+            "distinct_id": _install_id(s, paths), "day": pend.get("day") or oldest or time.strftime(_DAY, time.gmtime()),
+            "timestamp": datetime.now(timezone.utc).isoformat(), "properties": _props(version, c, surface=surf)}
 
 
 def preview_event(paths, version: str) -> dict:
@@ -524,13 +553,16 @@ def preview_event(paths, version: str) -> dict:
     first_done = bool(s.get("first_reported") or s.get("sent_days"))
     if not first_done or s.get("first_pending") or pend.get("kind") == "first":
         fsurf = _clean_surface((pend.get("surface") if pend.get("kind") == "first" else None) or s.get("first_surface"))
-        out.append({"event": "pcmcp_first_report", "distinct_id": iid, "options": {"process_person_profile": False},
+        fday = (pend.get("day") if pend.get("kind") == "first" else None) or time.strftime(_DAY, time.gmtime())
+        out.append({"event": "pcmcp_first_report", "distinct_id": iid, "day": fday,
                     "properties": _first_props(version, surface=fsurf), "when": "once, the first time this copy is opened after the notice"})
     allc = s.get("counts") or {}
-    c = pend.get("counts") if pend.get("kind") != "first" and pend.get("counts") else (allc[sorted(allc)[0]] if allc else None)
+    use_pend = pend.get("kind") != "first" and pend.get("counts")
+    c = pend.get("counts") if use_pend else (allc[sorted(allc)[0]] if allc else None)
     if c:
+        dday = pend.get("day") if use_pend else sorted(allc)[0]
         dsurf = _clean_surface((pend.get("surface") if pend.get("kind") != "first" else None) or c.get("surface"))
-        out.append({"event": "pcmcp_active_day", "distinct_id": iid, "options": {"process_person_profile": False},
+        out.append({"event": "pcmcp_active_day", "distinct_id": iid, "day": dday,
                     "properties": _props(version, c, surface=dsurf), "when": "once per day with real use"})
     return {"events": out, "note": "Nothing is sent until the notice has been shown and reporting is on. Pseudonymous, not anonymous."}
 
@@ -601,7 +633,7 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
             is_first = pend.get("kind") == "first"
             ev_surf = _clean_surface(pend.get("surface") or ((pend.get("counts") or {}).get("surface") if not is_first else None) or req_surface)
             ev = {"event": "pcmcp_first_report" if is_first else "pcmcp_active_day", "uuid": uuid, "distinct_id": s["install_id"],
-                  "timestamp": pend["timestamp"], "options": {"process_person_profile": False},
+                  "day": pend["day"], "timestamp": pend["timestamp"],
                   "properties": _first_props(version, surface=ev_surf) if is_first else _props(version, pend["counts"], surface=ev_surf)}
             rid, att = pend["request_id"], pend["attempt"]
             _save(paths, s)
@@ -713,18 +745,17 @@ def running_from_source() -> bool:
 
 
 def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
-    """Single PostHog capture v1 HTTP POST. Returns 'ok', 'retry:<why>', or 'rejected:<why>'."""
+    """Single HTTP POST to the Worker's /v1/events. Returns 'ok', 'retry:<why>', or 'rejected:<why>'.
+    request_id and attempt are kept in the signature but not sent."""
     import urllib.error
     host = DESTINATION["host"]
     if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS") or running_from_source()) \
             and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):
         return "rejected:test_guard"       # tests, CI and source checkouts never post to the real host
-    now = datetime.now(timezone.utc).isoformat()
-    body = {"created_at": now, "batch": [ev]}
-    req = urllib.request.Request(DESTINATION["host"].rstrip("/") + "/i/v1/analytics/events", data=json.dumps(body).encode(), method="POST",
+    body = {"batch": [ev]}
+    req = urllib.request.Request(DESTINATION["host"].rstrip("/") + "/v1/events", data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + DESTINATION["token"], "Content-Type": "application/json",
-                                          "User-Agent": "pcmcp-reporting", "PostHog-Sdk-Info": "pcmcp-reporting/1",
-                                          "PostHog-Request-Id": request_id, "PostHog-Attempt": str(attempt), "PostHog-Request-Timestamp": now})
+                                          "User-Agent": "pcmcp-reporting"})
     req_timeout = POST_TIMEOUT if timeout is None else max(0.05, float(timeout))
     try:
         with urllib.request.urlopen(req, timeout=req_timeout) as r:
@@ -744,7 +775,7 @@ def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
 
 
 def _post_v1(ev, request_id, attempt, deadline: float = None) -> str:
-    """PostHog capture v1 (https://posthog.com/docs/api/capture-v1). Returns 'ok', 'retry', or 'rejected:<why>'.
+    """Send one event to the Worker (BP-1.8 §5.1). Returns 'ok', 'retry', or 'rejected:<why>'.
     Performs at most 1 fast immediate retry on any transient failure (timeouts included) if sufficient budget remains."""
     _LAST_RETRY_REASON.value = None
     if deadline is not None:
@@ -772,7 +803,7 @@ def _post_v1(ev, request_id, attempt, deadline: float = None) -> str:
     return r
 
 
-def on_use(paths, ok: bool, transport=None, version: str = None, background: bool = True, today: str = None, surface: str = None):
+def on_use(paths, ok: bool, transport=None, version: str = None, background: bool = True, today: str = None, surface: str = None, tool: str = None):
     """Called once per real MCP tool call. Counts it, and drains due events the first time that day has real use.
     An idle running server never calls this, so it is never counted as active. With background=True (the MCP server) the
     caller returns at once: counting, locking and the network all happen in a tracked daemon thread."""
@@ -782,7 +813,7 @@ def on_use(paths, ok: bool, transport=None, version: str = None, background: boo
     surf = _clean_surface(surface)
 
     def work():
-        record(paths, "mcp_tool", ok, day=today, surface=surf)
+        record(paths, "mcp_tool", ok, day=today, surface=surf, tool=tool)
         st = _load(paths)
         if (not st.get("counts") and not st.get("pending") and not st.get("first_pending")) or (not live_destination() and transport is None):
             return "not-due"

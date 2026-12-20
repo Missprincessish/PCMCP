@@ -360,7 +360,9 @@ def handle(req: dict, surface: str = "mcp_stdio") -> dict | None:
         try:                                   # genuine use only: a tool call; never start-up, ping or listing
             from .analytics import reporting
             res = resp.get("result") or {}
-            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")), surface=surface)
+            name = (req.get("params") or {}).get("name") if isinstance(req.get("params"), dict) else None
+            tool = name if isinstance(name, str) and name in HANDLERS else "other"
+            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")), surface=surface, tool=tool)
         except BaseException:
             pass
     return resp
