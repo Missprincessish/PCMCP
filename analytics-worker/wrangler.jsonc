@@ -1,0 +1,22 @@
+// PCMCP usage reports: Worker + D1 (blueprint BP-1.8). Secrets INGEST_TOKEN and DASH_KEY are set with
+// `wrangler secret put`, never written here. Workers Logs / observability stay OFF (R7).
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "pcmcp-analytics",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pcmcp-analytics",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ratelimits": [
+    { "name": "INGEST_LIMIT", "namespace_id": "1801", "simple": { "limit": 60, "period": 60 } },
+    { "name": "STATS_LIMIT", "namespace_id": "1802", "simple": { "limit": 10, "period": 60 } }
+  ]
+}
