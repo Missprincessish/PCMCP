@@ -4,7 +4,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "pcmcp-analytics",
   "main": "src/index.ts",
-  "compatibility_date": "2026-12-17",
+  "compatibility_date": "2026-08-22",
   "workers_dev": true,
   "observability": { "enabled": false },
   "d1_databases": [
