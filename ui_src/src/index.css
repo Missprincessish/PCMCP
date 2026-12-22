@@ -377,6 +377,33 @@ dialog.app-modal.wide { width:min(900px,92vw); }
 .achievement-card-empty h3 { color: var(--text-secondary); }
 .achievement-card-empty p, .achievement-card-empty .rarity { color: var(--text-muted); }
 
+/* Interactive LiveHistory SVG chart */
+.performance-chart.live-history-chart { height:auto; min-height:210px; padding:12px 15px 12px; display:flex; flex-direction:column; gap:8px; }
+.live-chart-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px; }
+.live-chart-select { height:26px; max-width:190px; padding:0 22px 0 8px; background:#090c0a; border:1px solid #28322b; border-radius:5px; color:#dce5de; font-size:10px; font-weight:500; outline:0; cursor:pointer; }
+.live-chart-select:hover { border-color:#3d4d42; }
+.live-chart-select:focus-visible { border-color:var(--green); box-shadow:0 0 0 2px #94f66e33; }
+.live-history-chart .legend { justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+.live-history-chart .legend span { font-size:10px; color:#9ba79e; }
+.live-history-chart .legend b { color:#f2f7f2; font-size:11px; margin-left:5px; }
+.live-chart-stage { position:relative; width:100%; height:152px; cursor:crosshair; outline:0; border-radius:4px; }
+.live-chart-stage:focus-visible { box-shadow:0 0 0 2px #94f66e55; }
+.live-chart-stage svg { width:100%; height:100%; display:block; overflow:visible; }
+.live-chart-crosshair { position:absolute; top:4px; bottom:4px; width:0; border-left:1px dashed #3d4b42; pointer-events:none; transform:translateX(-0.5px); }
+.live-chart-dot { position:absolute; width:10px; height:10px; border-radius:50%; background:var(--green); border:2px solid #070908; box-shadow:0 0 12px 2px #94f66e77; pointer-events:none; transform:translate(-50%,-50%); }
+.live-chart-tooltip { position:absolute; z-index:10; min-width:132px; max-width:152px; padding:7px 10px; background:#090d0af2; border:1px solid #324036; border-radius:6px; box-shadow:0 10px 24px #000b; pointer-events:none; display:flex; flex-direction:column; gap:2px; }
+.live-chart-tooltip-head { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:9px; color:#94a198; }
+.live-chart-pin { font-style:normal; font-size:8px; color:var(--green); border:1px solid #3a5436; background:#142013; padding:1px 4px; border-radius:3px; }
+.live-chart-tooltip strong { font-size:13px; font-weight:700; color:#fff; line-height:1.2; }
+.live-chart-tooltip small { font-size:9.5px; font-weight:500; }
+.live-chart-tooltip small.tone-up { color:var(--green); }
+.live-chart-tooltip small.tone-down { color:var(--red); }
+.live-chart-tooltip small.tone-flat { color:var(--text-muted); }
+.live-history-chart .axis { padding-top:4px; border-top:1px solid #1c221e; font-size:9.5px; color:var(--text-subtle); }
+.live-chart-empty-note { margin:12px 0 8px; padding:12px; border:1px dashed #28322b; border-radius:5px; color:#94a198; font-size:11px; line-height:1.4; }
+.sources-trend-widget { margin-bottom:14px; }
+.sources-trend-widget>header>div:first-child { display:block; }
+
 /* Responsive adaptive shell, drawers, and fluid cards */
 .page-heading { flex-wrap: wrap; gap: 12px 24px; }
 .page-heading > div:first-child { flex: 1 1 320px; min-width: 0; }
@@ -976,4 +1003,3 @@ dialog.app-modal > footer > button { font-size: 11px; }
   .territory-title { width: 100%; }
   .hero-building { display: none; }
 }
-
