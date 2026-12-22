@@ -69,14 +69,21 @@ class _Rpc:
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
-        for line in self.p.stdout:
-            if len(line) > MAX_LINE:
-                self.q.put({"_error": "line too large"})
-                return
-            try:
-                self.q.put(json.loads(line))
-            except ValueError:
-                continue
+        try:
+            for line in self.p.stdout:
+                if len(line) > MAX_LINE:
+                    self.q.put({"_error": "line too large"})
+                    return
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    self.q.put({"_error": f"non-object JSON-RPC message ({type(msg).__name__})"})
+                    return
+                self.q.put(msg)
+        except (OSError, ValueError):
+            pass
         self.q.put({"_eof": True})
 
     def _send(self, msg):
@@ -98,23 +105,50 @@ class _Rpc:
                 m = self.q.get(timeout=left)
             except queue.Empty:
                 raise ConnectorError(f"MCP server timed out during {method}") from None
-            if m.get("_eof") or m.get("_error"):
-                raise ConnectorError("MCP server closed or sent oversized output")
+            if not isinstance(m, dict):
+                raise ConnectorError(f"MCP server sent non-object JSON-RPC message ({type(m).__name__})")
+            if m.get("_eof"):
+                raise ConnectorError("MCP server closed stdout unexpectedly")
+            if m.get("_error"):
+                raise ConnectorError(f"MCP server protocol error: {m['_error']}")
             if m.get("id") == rid:
                 if "error" in m:
-                    raise ConnectorError(f"MCP {method} error: {str(m['error'].get('message', ''))[:120]}")
-                return m.get("result") or {}
+                    err = m["error"]
+                    emsg = str(err.get("message", ""))[:120] if isinstance(err, dict) else str(err)[:120]
+                    raise ConnectorError(f"MCP {method} error: {emsg}")
+                result = m.get("result")
+                if result is None:
+                    return {}
+                if not isinstance(result, dict):
+                    raise ConnectorError(f"MCP {method} returned non-object result ({type(result).__name__})")
+                return result
 
     def close(self):
         try:
-            self.p.stdin.close()
-        except OSError:
-            pass
-        try:
-            self.p.terminate()
-            self.p.wait(timeout=3)
-        except Exception:
-            self.p.kill()
+            if self.p.stdin is not None:
+                try:
+                    self.p.stdin.close()
+                except OSError:
+                    pass
+            try:
+                self.p.terminate()
+                self.p.wait(timeout=3)
+            except (subprocess.TimeoutExpired, OSError):
+                try:
+                    self.p.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+                try:
+                    self.p.wait(timeout=3)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        finally:
+            for pipe in (self.p.stdin, self.p.stdout, self.p.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
 
 
 @register
@@ -155,14 +189,20 @@ class McpServer(Connector):
             tools, cursor = [], None
             for _ in range(20):                       # follow pagination (nextCursor)
                 page = rpc.call("tools/list", {"cursor": cursor} if cursor else {}, deadline)
-                tools += page.get("tools", [])
+                page_tools = page.get("tools", [])
+                if not isinstance(page_tools, list) or not all(isinstance(t, dict) for t in page_tools):
+                    raise ConnectorError("MCP tools/list returned invalid 'tools' list")
+                tools += page_tools
                 cursor = page.get("nextCursor")
                 if not cursor:
                     break
             tool = next((t for t in tools if t.get("name") == prm["tool"]), None)
             if not tool:
                 raise ConnectorError(f"the server has no tool named {prm['tool']!r}")
-            if not (tool.get("annotations") or {}).get("readOnlyHint") and not prm.get("allow_unannotated"):
+            annotations = tool.get("annotations")
+            if annotations is not None and not isinstance(annotations, dict):
+                raise ConnectorError(f"MCP tool {prm['tool']!r} has invalid 'annotations'")
+            if not (annotations or {}).get("readOnlyHint") and not prm.get("allow_unannotated"):
                 raise ConnectorError("refused: that tool is not marked read-only by the server "
                                      "(set allow_unannotated on the connection only if you trust it)")
             res = rpc.call("tools/call", {"name": prm["tool"], "arguments": prm.get("arguments") or {}}, deadline)
@@ -172,13 +212,22 @@ class McpServer(Connector):
             raise ConnectorError("the tool reported an error")
         data = res.get("structuredContent")
         if data is None:
-            for c in res.get("content") or []:
-                if c.get("type") == "text":
-                    try:
-                        data = json.loads(c["text"])
-                        break
-                    except ValueError:
-                        continue
+            content = res.get("content")
+            if content is not None:
+                if not isinstance(content, list):
+                    raise ConnectorError("MCP tool result 'content' must be a list")
+                for c in content:
+                    if not isinstance(c, dict):
+                        raise ConnectorError("MCP tool result 'content' entries must be objects")
+                    if c.get("type") == "text":
+                        txt = c.get("text")
+                        if not isinstance(txt, str):
+                            raise ConnectorError("MCP tool result text content must have a string 'text' field")
+                        try:
+                            data = json.loads(txt)
+                            break
+                        except ValueError:
+                            continue
         if data is None:
             raise ConnectorError("the tool result had no JSON data")
         out = []
