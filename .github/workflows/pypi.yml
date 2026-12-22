@@ -5,13 +5,62 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
+  build-macos-app:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Compile universal macOS app shell
+        run: sh pcmcp_swarm/app/build.sh
+      - name: Verify universal architectures and write checksums
+        run: |
+          ARCHS="$(lipo -archs pcmcp_swarm/app/bin/PCMCP)"
+          echo "Built architectures: $ARCHS"
+          for arch in arm64 x86_64; do
+            case " $ARCHS " in
+              *" $arch "*) ;;
+              *)
+                echo "Missing required architecture: $arch (got: $ARCHS)" >&2
+                exit 1
+                ;;
+            esac
+          done
+          mkdir -p "${{ runner.temp }}/macos-app-staging"
+          cp pcmcp_swarm/app/bin/PCMCP pcmcp_swarm/app/bin/AppIcon.icns "${{ runner.temp }}/macos-app-staging/"
+          (cd "${{ runner.temp }}/macos-app-staging" && shasum -a 256 PCMCP AppIcon.icns > SHA256SUMS)
+          cat "${{ runner.temp }}/macos-app-staging/SHA256SUMS"
+      - name: Upload universal macOS app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-shell-universal
+          path: |
+            ${{ runner.temp }}/macos-app-staging/PCMCP
+            ${{ runner.temp }}/macos-app-staging/AppIcon.icns
+            ${{ runner.temp }}/macos-app-staging/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    needs: build-macos-app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download universal macOS app artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-app-shell-universal
+          path: ${{ runner.temp }}/macos-app-staging
+      - name: Verify macOS app checksums and install binaries
+        run: |
+          (cd "${{ runner.temp }}/macos-app-staging" && sha256sum -c SHA256SUMS)
+          install -m 0755 "${{ runner.temp }}/macos-app-staging/PCMCP" pcmcp_swarm/app/bin/PCMCP
+          install -m 0644 "${{ runner.temp }}/macos-app-staging/AppIcon.icns" pcmcp_swarm/app/bin/AppIcon.icns
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -25,6 +74,21 @@ jobs:
         run: |
           python3 -m pip install --upgrade build
           python3 -m build
+      - name: Generate distribution checksums
+        run: |
+          mkdir -p "${{ runner.temp }}/release-checksums"
+          (cd dist && sha256sum *) > "${{ runner.temp }}/release-checksums/SHA256SUMS.txt"
+          cat "${{ runner.temp }}/release-checksums/SHA256SUMS.txt"
+      - name: Upload distribution checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-checksums
+          path: ${{ runner.temp }}/release-checksums/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/*'
       - name: Publish to PyPI (trusted publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
