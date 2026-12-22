@@ -90,7 +90,7 @@ class T(unittest.TestCase):
         seen = []
         def bad(ev, rid, att): seen.append((ev["uuid"], rid, att, ev["properties"]["command_counts"])); return "retry"
         self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1000), "failed")
-        self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1100), "waiting")
+        self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1010), "waiting")   # inside the first 15 s backoff
         R.record(self.paths, "status", True, day="2026-11-30")                      # next day's use while day 1 is pending
         self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1700), "failed")
         self.assertEqual(seen[0][:2], seen[1][:2]); self.assertEqual((seen[0][2], seen[1][2]), (1, 2))
@@ -256,6 +256,49 @@ class T(unittest.TestCase):
         self.assertIn("ON by default", r.stderr)
         r2 = subprocess.run([sys.executable, "-m", "pcmcp_swarm", "mcp"], input=req + "\n", capture_output=True, text=True, env=env, timeout=30, cwd=str(Path(R.__file__).parents[2]))
         self.assertEqual(len([l for l in r2.stdout.splitlines() if l.strip()]), 1)    # notice not repeated
+
+    def test_corrupt_and_non_dict_reporting_json_degrade_gracefully(self):
+        state_path = self.paths["analytics"] / "reporting.json"
+        for payload in ("{not valid json", "[]", '"str"', "123", "null"):
+            state_path.write_text(payload, encoding="utf-8")
+            self.assertEqual(R._load(self.paths), {})
+            self.assertFalse(R.active(self.paths))
+            st = R.status(self.paths)
+            self.assertEqual(st["choice_source"], "default (on)")
+            self.assertFalse(st["notice_shown"])
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "POSIX chmod does not restrict writes on Windows or as root")
+    def test_readonly_analytics_dir_degrades_passively_but_acknowledge_raises(self):
+        R.acknowledge(self.paths, "on")
+        hist_path = self.paths["analytics"] / "reporting_history.jsonl"
+        hist_path.write_text(json.dumps({"at": "2026-12-12T00:00:00Z", "result": "sent", "event": {}}) + "\n", encoding="utf-8")
+        os.chmod(hist_path, 0o000)
+        try:
+            self.assertEqual(R.history(self.paths), [])
+        finally:
+            os.chmod(hist_path, 0o644)
+
+        ro_dir = self.d / "readonly_analytics"
+        ro_dir.mkdir()
+        ro_paths = {"analytics": ro_dir}
+        os.chmod(ro_dir, 0o555)
+        try:
+            self.assertFalse(R.show_notice_if_needed(ro_paths, err=io.StringIO()))
+            with self.assertRaises(PermissionError):
+                R.acknowledge(ro_paths, "off")
+        finally:
+            os.chmod(ro_dir, 0o755)
+
+        # Now activate reporting while writable, then make the directory read-only so record() enters _Lock()
+        R.acknowledge(ro_paths, "on")
+        os.chmod(ro_dir, 0o555)
+        try:
+            self.assertTrue(R.active(ro_paths))
+            R.record(ro_paths, "status", True)
+            with self.assertRaises(PermissionError):
+                R.acknowledge(ro_paths, "off")
+        finally:
+            os.chmod(ro_dir, 0o755)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ import hmac
 import json
 import re
 import secrets
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -36,7 +37,7 @@ from .connectors import ConnectorError
 from .connectors.mcp_client import PRESETS
 from .engine import Engine
 from .schema import MetricError
-from ..util import read_jsonl, parse_iso
+from ..util import atomic_write_json, read_json, read_jsonl, parse_iso
 
 MAX_BODY = 64 * 1024
 PENDING_TTL = 300          # approval and key-entry pages are single-use and expire in 5 minutes
@@ -423,6 +424,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(e.status, {"error": e.msg})
         except (ConnectorError, MetricError) as e:
             self._send(400, {"error": str(e)[:300]})
+        except sqlite3.OperationalError as e:
+            msg = str(e).lower()
+            if "locked" in msg or "busy" in msg:
+                self._send(503, {"error": "analytics database is busy; please retry in a moment"})
+            else:
+                self._send(500, {"error": "internal error"})
         except Exception:                    # never leak internals or paths
             self._send(500, {"error": "internal error"})
 
@@ -558,7 +565,28 @@ def _reporting_view(srv):
     return st
 
 
+def _record_dashboard_activity(srv, ok: bool = True):
+    """Record genuine authenticated dashboard activity (never /v1/health) and trigger a background outbox flush when due."""
+    try:
+        from . import reporting
+        if not reporting.active(srv.paths):
+            return
+        reporting.record(srv.paths, "dashboard", ok, surface="dashboard")
+        reporting.flush_async(srv.paths, _version(), surface="dashboard")
+    except BaseException:
+        pass
+
+
 def route(srv, method, path, q, body, auth=None):
+    parts = [p for p in path.split("/") if p]
+    is_health = (method == "GET" and parts == ["v1", "health"])
+    status, obj = _route_inner(srv, method, path, q, body, auth)
+    if not is_health:
+        _record_dashboard_activity(srv, ok=(status < 400))
+    return status, obj
+
+
+def _route_inner(srv, method, path, q, body, auth=None):
     eng = srv.engine()
     try:
         parts = [p for p in path.split("/") if p]
@@ -660,8 +688,7 @@ def route(srv, method, path, q, body, auth=None):
                 t = srv.mint_pending(kind="secret", connection=c["id"], label=c["label"], host=host)
                 return 200, {"url": f"http://127.0.0.1:{srv.port}/secret?t={t}", "expires_in": PENDING_TTL}
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "collect":
-                with _LOCK:
-                    return 200, {"results": eng.collect(parts[1])}
+                return 200, {"results": eng.collect(parts[1], lock=_LOCK)}
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "meta":
                 b = body or {}
                 if set(b) - {"label", "project"}:
@@ -738,6 +765,19 @@ def route(srv, method, path, q, body, auth=None):
         eng.close()
 
 
+def _reporting_flush_loop(srv, stop, period=60, first_delay=None, transport=None):
+    """Periodically drain due/retryable reporting outbox events while the dashboard server runs.
+    Never records activity on its own: an idle server with no user activity is never counted."""
+    from . import reporting
+    delay = period if first_delay is None else first_delay
+    while not stop.wait(delay):
+        try:
+            reporting.flush(srv.paths, _version(), transport=transport, surface="dashboard")
+        except BaseException:
+            pass
+        delay = period
+
+
 def _auto_collect(srv, hours, stop, first_delay=60, period=None):
     """While the analytics server runs, re-read the owner's own connections every `hours` so daily counts keep being saved.
     Same read as the Collect button; no new sources, no writes anywhere except this computer's store."""
@@ -749,8 +789,7 @@ def _auto_collect(srv, hours, stop, first_delay=60, period=None):
                 due = [c["id"] for c in eng.list() if c.get("enabled", True) and (not c.get("last_collected") or
                        _t.time() - parse_iso(c["last_collected"]).timestamp() > hours * 3600)]
                 for cid in due:
-                    with _LOCK:
-                        eng.collect(cid)
+                    eng.collect(cid, lock=_LOCK)
             finally:
                 eng.close()
         except Exception:
@@ -833,11 +872,9 @@ def busy_message(port: int, h: dict) -> str:
 def write_app_session(paths, port, token):
     """For the PCMCP app: where to find this server and the session it may use. Private file (0600)."""
     import os
+    paths["analytics"].mkdir(parents=True, exist_ok=True)
     f = paths["analytics"] / "app-session.json"
-    data = json.dumps({"port": port, "token": token, "pid": os.getpid(), "version": _version(), "at": time.time()})
-    fd = os.open(str(f), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(data)
+    atomic_write_json(f, {"port": port, "token": token, "pid": os.getpid(), "version": _version(), "at": time.time()}, mode=0o600)
     return f
 
 
@@ -857,13 +894,15 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
         else:
             out(busy_message(port, h))
             raise SystemExit(3)
+    session_file = None
     if app_session:
         # The app opens the dashboard with this session already approved (no Allow window). Token reused across an
         # update restart so the open window keeps working.
         srv.app_token = srv.mint_session(f"http://127.0.0.1:{srv.port}", allow_manage, ttl=10 * 365 * 86400,
                                          token=os.environ.get("PCMCP_APP_SESSION") or None)
-        write_app_session(paths, srv.port, srv.app_token)
+        session_file = write_app_session(paths, srv.port, srv.app_token)
     stop = threading.Event()
+    threading.Thread(target=_reporting_flush_loop, args=(srv, stop), daemon=True).start()
     if auto_collect_hours:
         threading.Thread(target=_auto_collect, args=(srv, auto_collect_hours, stop), daemon=True).start()
         out(f"Auto-collect: re-reads your connections every {auto_collect_hours} h while this server runs (off: --auto-collect 0)")
@@ -886,4 +925,17 @@ def serve(cfg, paths, port=8765, origins=(), allow_manage=False, out=lambda m: p
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         srv.server_close()
+        if session_file is not None:
+            try:
+                rec = read_json(session_file)
+                if isinstance(rec, dict) and rec.get("pid") == os.getpid():
+                    session_file.unlink()
+            except (OSError, ValueError):
+                pass
+        try:
+            from . import reporting
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
+        except BaseException:
+            pass

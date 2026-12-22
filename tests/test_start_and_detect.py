@@ -153,6 +153,70 @@ class OneClickUpdate(unittest.TestCase):
         r = update.apply("9.9.9", run=lambda c: self.fail("must not run pip"))
         self.assertTrue(r["up_to_date"])
 
+    def test_uvx_cache_refuses_in_place_install_with_refresh_hint(self):
+        for exe, pref in (
+            ("/home/user/.cache/uv/archive-v0/abc123/bin/python3", "/home/user/.cache/uv/archive-v0/abc123"),
+            ("/usr/bin/python3", r"C:\Users\me\AppData\Local\uv\cache\archive-v0\deadbeef"),
+        ):
+            r = update.apply(
+                "1.5.0",
+                run=lambda c: self.fail("must not mutate ephemeral uvx cache"),
+                executable=exe,
+                prefix=pref,
+                has_pip=False,
+                uv_path="/usr/local/bin/uv",
+            )
+            self.assertFalse(r["installed"])
+            self.assertIn("uvx --refresh pcmcp==9.9.9", r["error"])
+
+    def test_uv_fallback_when_pip_absent(self):
+        seen = {}
+        def run(cmd):
+            seen["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 0, "Installed 1 package in 12ms", "")
+        r = update.apply(
+            "1.5.0",
+            run=run,
+            executable="/opt/venv/bin/python3",
+            prefix="/opt/venv",
+            has_pip=False,
+            uv_path="/usr/local/bin/uv",
+        )
+        self.assertTrue(r["installed"])
+        self.assertEqual(r["to"], "9.9.9")
+        self.assertEqual(
+            seen["cmd"],
+            ["/usr/local/bin/uv", "pip", "install", "--python", "/opt/venv/bin/python3", "--upgrade", "pcmcp==9.9.9"],
+        )
+
+    def test_missing_pip_and_uv_returns_actionable_guidance(self):
+        r = update.apply(
+            "1.5.0",
+            run=lambda c: self.fail("must not run installer when pip and uv are missing"),
+            executable="/opt/venv/bin/python3",
+            prefix="/opt/venv",
+            has_pip=False,
+            uv_path=None,
+        )
+        self.assertFalse(r["installed"])
+        self.assertIn("uv", r["error"])
+        self.assertIn("ensurepip", r["error"])
+
+    def test_no_module_named_pip_stderr_returns_guidance_and_detail(self):
+        stderr = "/opt/venv/bin/python3: No module named pip"
+        r = update.apply(
+            "1.5.0",
+            run=lambda c: subprocess.CompletedProcess(c, 1, "", stderr),
+            executable="/opt/venv/bin/python3",
+            prefix="/opt/venv",
+            has_pip=True,
+        )
+        self.assertFalse(r["installed"])
+        self.assertIn("uv tool upgrade pcmcp", r["error"])
+        self.assertIn("pipx upgrade pcmcp", r["error"])
+        self.assertIn("ensurepip", r["error"])
+        self.assertIn("No module named pip", r["detail"])
+
 
 
 class WeeklyReportSave(unittest.TestCase):

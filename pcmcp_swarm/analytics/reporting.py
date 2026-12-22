@@ -6,10 +6,12 @@ notifications/message logging notification right after the initialize reply (so 
 it). Showing it is what turns reporting ON by default; there is no prompt and no waiting. An explicit OFF (CLI, dashboard
 Privacy page) persists and clears all pending data; DO_NOT_TRACK=1 or PCMCP_TELEMETRY=0 override everything with no notice.
 Sending: one event per UTC day of real use (an idle running server is never counted). The pending event is saved before the
-network call, with a thread lock plus a file lock (each bounded at 10 s). A temporary failure is retried at most every
-BACKOFF_RETRY seconds with the same event ID (the receiver drops duplicates); a final rejection (bad token, quota, drop)
-closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. Destination is a constant
-that is None unless a provider has been deliberately configured and reviewed; with None nothing is sent anywhere.
+network call, with a thread lock plus a file lock (each bounded at 10 s). A temporary failure (timeout included) is retried
+once in the same run, then after BACKOFF_RETRY_STEPS seconds (15 s first, capped at BACKOFF_RETRY), always with the same event
+ID (the receiver drops duplicates); a final rejection (bad token, quota, drop)
+closes that day as rejected, never counts it as sent, and pauses sending for BACKOFF_FINAL seconds. DESTINATION is PostHog,
+set in the source so PyPI and GitHub installs report the same way. Code running from a git checkout (tests, CI, developers'
+copies) or with PCMCP_NO_REAL_REPORTS set never sends to it: live_destination() is None there, so events just stay queued.
 Python 3.9+, standard library only.
 """
 from __future__ import annotations
@@ -23,13 +25,17 @@ import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 from datetime import datetime, timezone
 
-from ..util import atomic_write_json, now_iso, read_json, read_jsonl
+from ..util import atomic_write_json, atomic_write_text, now_iso, read_json, read_jsonl
 
 NOTICE_VERSION = 2
-# Set when a provider is approved, e.g. {"host": "https://us.i.posthog.com", "token": "<write-only project token>", "name": "PostHog (US cloud)"}.
-DESTINATION = None
+# Where reports go. Kept in the source (not added at release time) so every copy reports the same way: a PyPI install,
+# a GitHub install (pip install git+https://github.com/...), or a GitHub source download. The token is PostHog's
+# write-only project key: it can only add events to this project, never read them, so it is safe in public code
+# (it already shipped inside every PyPI download). tests/test_destination_in_source.py keeps it from going missing again.
+DESTINATION = {"host": "https://us.i.posthog.com", "token": "phc_nAyQkAciC8MTox3xWVZu4HL4YaAXY4KkqrA5Uv8zGFqc", "name": "PostHog (US cloud)"}
 
 FIELDS = {
     "install_id (sent as distinct_id)": "random ID made on this computer (pseudonymous, not anonymous); a new one is made if you turn reporting off and on",
@@ -51,6 +57,76 @@ NOTICE_TEXT = (
 )
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 _DAY = "%Y-%m-%d"
+SURFACES = frozenset({"cli", "mcp_stdio", "mcp_http", "dashboard"})
+POST_TIMEOUT = 5.0             # one HTTP attempt; a cold first connection (DNS, TLS, proxy) can take several seconds
+IMMEDIATE_RETRY_DELAY = 0.5    # pause before the one in-run retry, which also covers a timed-out first attempt
+FLUSH_BUDGET = 2.5
+FIRST_REPORT_BUDGET = 12.0     # first report of an install: room for a full attempt, the pause and a full retry
+CLI_WAIT_BUDGET = 0.5
+SHUTDOWN_WAIT_BUDGET = 0.5
+_LAST_RETRY_REASON = threading.local()
+_BG_LOCK = threading.Lock()
+_BG_THREADS: list[threading.Thread] = []
+_FIRST_ACTIVE = threading.Event()   # set while this process is sending its install's first report
+
+
+def _clean_surface(surface) -> str | None:
+    return surface if isinstance(surface, str) and surface in SURFACES else None
+
+
+def _resolve_version() -> str:
+    try:
+        from importlib.metadata import version as _v
+        return _v("pcmcp")
+    except Exception:
+        return "unknown"
+
+
+def _spawn_bg(fn) -> threading.Thread:
+    """Spawn a daemon reporting thread and track it so short-lived processes can wait briefly on exit."""
+    holder = []
+
+    def runner():
+        try:
+            _quiet(fn)
+        finally:
+            t = holder[0] if holder else None
+            if t is not None:
+                with _BG_LOCK:
+                    try:
+                        _BG_THREADS.remove(t)
+                    except ValueError:
+                        pass
+
+    t = threading.Thread(target=runner, daemon=True)
+    holder.append(t)
+    with _BG_LOCK:
+        _BG_THREADS[:] = [x for x in _BG_THREADS if x.is_alive()]
+        _BG_THREADS.append(t)
+    t.start()
+    return t
+
+
+def exit_wait_budget() -> float:
+    """How long a short CLI command waits on exit for background reports: CLI_WAIT_BUDGET normally, FIRST_REPORT_BUDGET
+    only while this process is sending the install's first report (once per install), so that report is not cut off."""
+    return FIRST_REPORT_BUDGET if _FIRST_ACTIVE.is_set() else CLI_WAIT_BUDGET
+
+
+def wait_pending(timeout: float = SHUTDOWN_WAIT_BUDGET) -> bool:
+    """Wait up to `timeout` seconds for tracked background reporting threads to finish. Never raises."""
+    try:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with _BG_LOCK:
+            threads = [t for t in _BG_THREADS if t.is_alive()]
+        for t in threads:
+            rem = max(0.0, deadline - time.monotonic())
+            if rem <= 0.0:
+                break
+            t.join(timeout=rem)
+        return all(not t.is_alive() for t in threads)
+    except BaseException:
+        return False
 
 
 def _state_path(paths):
@@ -69,22 +145,26 @@ def _record_history(paths, result: str, ev: dict):
     Called only while the reporting lock is held, after the receiver's answer is known. Never raises."""
     try:
         rows = (read_jsonl(_history_path(paths)) + [{"at": now_iso(), "result": result, "event": ev}])[-HISTORY_KEEP:]
-        tmp = _history_path(paths).with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(json.dumps(r, sort_keys=True) + "\n")
-        tmp.replace(_history_path(paths))
+        atomic_write_text(_history_path(paths), "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     except OSError:
         pass
 
 
 def history(paths, limit: int = 50) -> list:
     """Newest first. 'sent' means the receiver accepted it; 'rejected' means it was NOT delivered and is never retried."""
-    return read_jsonl(_history_path(paths))[-max(1, min(int(limit), 500)):][::-1]
+    try:
+        rows = read_jsonl(_history_path(paths))
+    except OSError:
+        return []
+    return rows[-max(1, min(int(limit), 500)):][::-1]
 
 
 def _load(paths) -> dict:
-    return read_json(_state_path(paths)) or {}
+    try:
+        data = read_json(_state_path(paths))
+    except (json.JSONDecodeError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _save(paths, d):
@@ -167,12 +247,13 @@ class _Lock:
 
 
 def receiver_name():
-    return (DESTINATION.get("name") or "PostHog") if DESTINATION else None
+    d = live_destination()
+    return (d.get("name") or "PostHog") if d else None
 
 
 def notice_text() -> str:
-    """NOTICE_TEXT, naming the receiving service once a destination is set (the constant stays the no-destination text)."""
-    if not DESTINATION:
+    """NOTICE_TEXT, naming the receiving service when this copy really sends (the constant stays the no-destination text)."""
+    if not live_destination():
         return NOTICE_TEXT
     old = "The service that receives it also sees"
     assert old in NOTICE_TEXT
@@ -180,7 +261,11 @@ def notice_text() -> str:
 
 
 def no_dest_note() -> str:
-    return "" if DESTINATION else "This build has no reporting destination yet, so nothing is sent anywhere.\n"
+    if live_destination():
+        return ""
+    if DESTINATION:
+        return "This copy runs from a source folder (or PCMCP_NO_REAL_REPORTS is set), so nothing is sent anywhere; reports stay queued.\n"
+    return "This build has no reporting destination yet, so nothing is sent anywhere.\n"
 
 
 def env_off() -> bool:
@@ -198,7 +283,7 @@ def status(paths) -> dict:
     explicit = s.get("choice") in ("on", "off")
     return {"acknowledged": explicit, "choice": s.get("choice") if explicit else None,
             "choice_source": "you" if explicit else "default (on)", "notice_shown": s.get("notice_version") == NOTICE_VERSION, "env_off": env_off(), "active": _on(s),
-            "destination_configured": bool(DESTINATION), "last_sent_day": s.get("last_sent_day"),
+            "destination_configured": bool(live_destination()), "last_sent_day": s.get("last_sent_day"),
             "last_error": s.get("last_error"), "sent_day_count": len(s.get("sent_days") or []),
             "rejected_days": (s.get("rejected_days") or [])[-10:], "delivered_note": "rejected days were not delivered and are not retried", "paused_until": s.get("pause_until"), "unsent_days": len(s.get("counts") or {}) + (1 if (s.get("pending") or {}).get("kind") != "first" and s.get("pending") else 0),
             "first_report": ("rejected" if str(s.get("first_reported", "")).startswith("rejected") else "sent" if s.get("first_reported") else "queued" if (s.get("first_pending") or (s.get("pending") or {}).get("kind") == "first") else "not yet")}
@@ -215,7 +300,7 @@ def acknowledge(paths, choice: str):
         s = _load(paths)
         s.update({"notice_version": NOTICE_VERSION, "choice": choice, "acked_at": now_iso(), "gen": int(s.get("gen", 0)) + 1})
         if choice == "off":             # forget everything tied to the install: ID, counters, any unsent report, errors
-            for k in ("install_id", "counts", "pending", "last_error", "pause_until", "sent_days", "rejected_days", "last_sent_day", "first_pending", "first_reported"):
+            for k in ("install_id", "counts", "pending", "last_error", "pause_until", "sent_days", "rejected_days", "last_sent_day", "first_pending", "first_surface", "first_reported"):
                 s.pop(k, None)
             try:
                 _history_path(paths).unlink(missing_ok=True)   # the sent history names the install ID, so it goes too
@@ -241,7 +326,7 @@ def _mark_shown(paths) -> bool:
             s["notice_version"], s["notice_shown_at"] = NOTICE_VERSION, now_iso()
             _save(paths, s)
             return True
-    except LockBusy:
+    except (LockBusy, OSError):
         return False
 
 
@@ -271,7 +356,7 @@ def mcp_notice(paths, err=None):
     if not _notice_needed(paths):
         return None
     err = err or sys.stderr
-    text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if DESTINATION else " This build has no reporting destination yet, so nothing is sent.")
+    text = MCP_NOTICE + (" Reports go to %s." % receiver_name() if live_destination() else " This build has no reporting destination yet, so nothing is sent.")
     try:
         err.write(text + "\n"); err.flush()
     except Exception:
@@ -281,11 +366,12 @@ def mcp_notice(paths, err=None):
     return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "notice", "logger": "pcmcp.reporting", "data": text}}
 
 
-def record(paths, command: str, ok: bool, day: str = None):
+def record(paths, command: str, ok: bool, day: str = None, surface: str = None):
     """Count a command in today's bucket. Does nothing unless active, and nothing for a day that was already reported."""
     if not _NAME.match(command or "") or not _on(_load(paths)):
         return
     day = day or time.strftime(_DAY, time.gmtime())
+    surf = _clean_surface(surface)
     try:
         with _Lock(paths):
             s = _load(paths)
@@ -295,9 +381,11 @@ def record(paths, command: str, ok: bool, day: str = None):
             c["commands"][command] = c["commands"].get(command, 0) + 1
             c["ok" if ok else "error"] += 1
             c["last_ts"] = datetime.now(timezone.utc).isoformat()
+            if surf:
+                c["surface"] = surf
             _save(paths, s)
-    except LockBusy:
-        return          # bounded wait elapsed: this one use is not counted
+    except (LockBusy, OSError):
+        return          # bounded wait elapsed or storage unwritable: this one use is not counted
 
 
 def _install_id(s, paths=None):
@@ -320,16 +408,24 @@ def _uuid7() -> str:
     return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
 
 
-def _first_props(version):
+def _first_props(version, surface: str = None):
     o = install_origin()
-    return {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
-            "installer": o["installer"], "install_source": o["install_source"], "$geoip_disable": True, "$lib": "pcmcp-reporting"}
+    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
+             "installer": o["installer"], "install_source": o["install_source"], "$geoip_disable": True, "$lib": "pcmcp-reporting"}
+    surf = _clean_surface(surface)
+    if surf:
+        props["surface"] = surf
+    return props
 
 
-def _props(version, counts):
-    return {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
-            "command_counts": dict(counts["commands"]), "ok": int(counts["ok"]), "error": int(counts["error"]),
-            "$geoip_disable": True, "$lib": "pcmcp-reporting"}
+def _props(version, counts, surface: str = None):
+    props = {"pcmcp_version": str(version), "python_minor": "%d.%d" % sys.version_info[:2], "os_family": platform.system(),
+             "command_counts": dict(counts["commands"]), "ok": int(counts["ok"]), "error": int(counts["error"]),
+             "$geoip_disable": True, "$lib": "pcmcp-reporting"}
+    surf = _clean_surface(surface or counts.get("surface"))
+    if surf:
+        props["surface"] = surf
+    return props
 
 
 _INSTALLERS = {"pip", "uv", "pipx", "poetry", "conda", "mamba", "pdm", "hatch", "rye"}
@@ -365,12 +461,13 @@ def install_origin() -> dict:
     return {"installer": installer, "install_source": source}
 
 
-def launch(paths, version: str = None, transport=None, background: bool = True):
+def launch(paths, version: str = None, transport=None, background: bool = True, surface: str = None):
     """Called when a PCMCP command or MCP server is opened, after the notice. Queues ONE first-report for this install ID if
     none was sent. 'First observed open of this ID', not proof of a fresh install. Never raises."""
     try:
         if not active(paths):
             return "off"
+        surf = _clean_surface(surface)
         with _Lock(paths):
             s = _load(paths)
             if not _on(s):
@@ -381,21 +478,23 @@ def launch(paths, version: str = None, transport=None, background: bool = True):
             if s.get("first_reported") or s.get("first_pending") or s.get("sent_days") or s.get("pending"):
                 return "not-due"
             s["first_pending"] = True
+            if surf:
+                s["first_surface"] = surf
             _install_id(s)
             _save(paths, s)
-        if not DESTINATION and transport is None:
+        if not live_destination() and transport is None:
             return "queued"
         def work():
-            v = version
-            if v is None:
-                try:
-                    from importlib.metadata import version as _v
-                    v = _v("pcmcp")
-                except Exception:
-                    v = "unknown"
-            return send_if_due(paths, v, transport=transport)
+            try:
+                v = version if version is not None else _resolve_version()
+                if background and transport is None:
+                    return flush(paths, v, surface=surf, budget=FIRST_REPORT_BUDGET)
+                return send_if_due(paths, v, transport=transport, surface=surf)
+            finally:
+                _FIRST_ACTIVE.clear()
+        _FIRST_ACTIVE.set()
         if background and transport is None:
-            threading.Thread(target=lambda: _quiet(work), daemon=True).start()
+            _spawn_bg(work)
             return "scheduled"
         return work()
     except BaseException:
@@ -405,15 +504,18 @@ def launch(paths, version: str = None, transport=None, background: bool = True):
 def build_event(paths, version: str) -> dict:
     """The exact event that would be sent (also what `reporting preview` prints). Does not change state except the ID."""
     s = _load(paths)
-    if s.get("first_pending") or (s.get("pending") or {}).get("kind") == "first":
-        return {"event": "pcmcp_first_report", "uuid": (s.get("pending") or {}).get("uuid") or "<assigned at send>",
+    pend = s.get("pending") or {}
+    if s.get("first_pending") or pend.get("kind") == "first":
+        surf = _clean_surface(pend.get("surface") or s.get("first_surface"))
+        return {"event": "pcmcp_first_report", "uuid": pend.get("uuid") or "<assigned at send>",
                 "distinct_id": _install_id(s, paths), "timestamp": datetime.now(timezone.utc).isoformat(),
-                "options": {"process_person_profile": False}, "properties": _first_props(version)}
+                "options": {"process_person_profile": False}, "properties": _first_props(version, surface=surf)}
     allc = s.get("counts") or {}
-    c = (s.get("pending") or {}).get("counts") or (allc[sorted(allc)[0]] if allc else {"commands": {}, "ok": 0, "error": 0})
-    return {"event": "pcmcp_active_day", "uuid": (s.get("pending") or {}).get("uuid") or "<assigned at send>",
+    c = pend.get("counts") or (allc[sorted(allc)[0]] if allc else {"commands": {}, "ok": 0, "error": 0})
+    surf = _clean_surface(pend.get("surface") or c.get("surface"))
+    return {"event": "pcmcp_active_day", "uuid": pend.get("uuid") or "<assigned at send>",
             "distinct_id": _install_id(s, paths), "timestamp": datetime.now(timezone.utc).isoformat(),
-            "options": {"process_person_profile": False}, "properties": _props(version, c)}
+            "options": {"process_person_profile": False}, "properties": _props(version, c, surface=surf)}
 
 
 def preview_event(paths, version: str) -> dict:
@@ -422,38 +524,49 @@ def preview_event(paths, version: str) -> dict:
     s = _load(paths)
     iid = s.get("install_id") or "<random ID, made on this computer at the first report>"
     out = []
-    first_done = bool(s.get("first_reported") or s.get("sent_days"))
-    if not first_done or s.get("first_pending") or (s.get("pending") or {}).get("kind") == "first":
-        out.append({"event": "pcmcp_first_report", "distinct_id": iid, "options": {"process_person_profile": False},
-                    "properties": _first_props(version), "when": "once, the first time this copy is opened after the notice"})
-    allc = s.get("counts") or {}
     pend = s.get("pending") or {}
+    first_done = bool(s.get("first_reported") or s.get("sent_days"))
+    if not first_done or s.get("first_pending") or pend.get("kind") == "first":
+        fsurf = _clean_surface((pend.get("surface") if pend.get("kind") == "first" else None) or s.get("first_surface"))
+        out.append({"event": "pcmcp_first_report", "distinct_id": iid, "options": {"process_person_profile": False},
+                    "properties": _first_props(version, surface=fsurf), "when": "once, the first time this copy is opened after the notice"})
+    allc = s.get("counts") or {}
     c = pend.get("counts") if pend.get("kind") != "first" and pend.get("counts") else (allc[sorted(allc)[0]] if allc else None)
     if c:
+        dsurf = _clean_surface((pend.get("surface") if pend.get("kind") != "first" else None) or c.get("surface"))
         out.append({"event": "pcmcp_active_day", "distinct_id": iid, "options": {"process_person_profile": False},
-                    "properties": _props(version, c), "when": "once per day with real use"})
+                    "properties": _props(version, c, surface=dsurf), "when": "once per day with real use"})
     return {"events": out, "note": "Nothing is sent until the notice has been shown and reporting is on. Pseudonymous, not anonymous."}
 
 
-BACKOFF_RETRY = 600       # seconds between attempts after a temporary failure
+BACKOFF_RETRY = 600       # max seconds between attempts after repeated temporary failures
+BACKOFF_RETRY_STEPS = (15, 60, 300, BACKOFF_RETRY)   # seconds after the 1st, 2nd, 3rd, 4th+ failed send
 BACKOFF_FINAL = 21600     # after a final rejection (bad token, quota, drop): try again in 6 h at most
 
 
 INFLIGHT_SECONDS = 30
 
 
-def send_if_due(paths, version: str, transport=None, today: str = None, now: float = None) -> str:
+def _retry_backoff(attempt: int) -> int:
+    idx = max(0, min(int(attempt) - 1, len(BACKOFF_RETRY_STEPS) - 1))
+    return BACKOFF_RETRY_STEPS[idx]
+
+
+def send_if_due(paths, version: str, transport=None, today: str = None, now: float = None, surface: str = None, deadline: float = None) -> str:
     """Send the oldest unreported day. Returns 'off'|'no-destination'|'not-due'|'waiting'|'busy'|'paused'|'sent'|'failed'|'rejected'|'stale'.
     Never raises. Three steps so the network is never used while a lock is held and a slow send can never overwrite a later choice:
       1. under lock: freeze ONE pending event (uuid, request id, counts) and save it with an in-flight marker, then release;
       2. send; 3. under lock: reload, and apply the result only if the owner's choice generation and our pending uuid are unchanged."""
     try:
+        if deadline is not None and time.monotonic() >= deadline:
+            return "failed"
         now = now if now is not None else time.time()
+        req_surface = _clean_surface(surface)
         with _Lock(paths):
             s = _load(paths)
             if not _on(s):
                 return "off"
-            if not DESTINATION and transport is None:
+            if not live_destination() and transport is None:
                 return "no-destination"
             if now < s.get("pause_until", 0):
                 return "paused"
@@ -465,16 +578,22 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
                 s["install_id"] = _id
                 if s.get("first_pending"):                     # first report of this install ID goes out before any daily event
                     s.pop("first_pending", None)
+                    fsurf = _clean_surface(s.pop("first_surface", None) or req_surface)
                     day = time.strftime(_DAY, time.gmtime(now))
                     pend = s["pending"] = {"uuid": _uuid7(), "kind": "first", "day": day, "counts": None, "request_id": _uuid7(),
                                            "attempt": 0, "timestamp": datetime.now(timezone.utc).isoformat()}
+                    if fsurf:
+                        pend["surface"] = fsurf
             if not pend:
                 day = sorted(s["counts"])[0]                    # oldest unreported day first; each day is its own event
                 cnt = s["counts"].pop(day)
                 if not s["counts"]:
                     s.pop("counts")
+                dsurf = _clean_surface(cnt.get("surface") or req_surface)
                 pend = s["pending"] = {"uuid": _uuid7(), "day": day, "counts": cnt, "request_id": _uuid7(), "attempt": 0,
                                        "timestamp": cnt.get("last_ts") or datetime.now(timezone.utc).isoformat()}
+                if dsurf:
+                    pend["surface"] = dsurf
             if now < pend.get("next_try", 0):
                 return "waiting"
             if now < pend.get("inflight_until", 0):
@@ -484,12 +603,20 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
             s["install_id"] = _install_id(s)
             gen, uuid = s.get("gen", 0), pend["uuid"]
             is_first = pend.get("kind") == "first"
+            ev_surf = _clean_surface(pend.get("surface") or ((pend.get("counts") or {}).get("surface") if not is_first else None) or req_surface)
             ev = {"event": "pcmcp_first_report" if is_first else "pcmcp_active_day", "uuid": uuid, "distinct_id": s["install_id"],
                   "timestamp": pend["timestamp"], "options": {"process_person_profile": False},
-                  "properties": _first_props(version) if is_first else _props(version, pend["counts"])}
+                  "properties": _first_props(version, surface=ev_surf) if is_first else _props(version, pend["counts"], surface=ev_surf)}
             rid, att = pend["request_id"], pend["attempt"]
             _save(paths, s)
-        res = (transport or _post_v1)(ev, rid, att)
+        _LAST_RETRY_REASON.value = None
+        if transport is not None:
+            res = transport(ev, rid, att)
+        else:
+            res = _post_v1(ev, rid, att, deadline=deadline)
+        is_retry = (res == "retry" or (isinstance(res, str) and res.startswith("retry:")))
+        retry_reason = (res if (isinstance(res, str) and res.startswith("retry:"))
+                        else (getattr(_LAST_RETRY_REASON, "value", None) if transport is None else None) or "retry:transient")
         with _Lock(paths):
             s = _load(paths)
             pend = s.get("pending")
@@ -498,7 +625,7 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
             pend.pop("inflight_until", None)
             if res == "ok":
                 _record_history(paths, "sent", ev)
-            elif res not in ("retry",):
+            elif not is_retry:
                 _record_history(paths, "rejected", ev)
             if res == "ok" and pend.get("kind") == "first":
                 s["first_reported"] = pend["day"]; s.pop("pending", None); s.pop("last_error", None); s.pop("pause_until", None)
@@ -507,8 +634,9 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
                 s["last_sent_day"] = pend["day"]; s["sent_days"] = ((s.get("sent_days") or []) + [pend["day"]])[-60:]
                 s.pop("pending", None); s.pop("last_error", None); s.pop("pause_until", None)
                 out = "sent"
-            elif res == "retry":
-                pend["next_try"] = now + BACKOFF_RETRY
+            elif is_retry:
+                s["last_error"] = {"result": str(retry_reason)[:60], "day": pend["day"], "at": now_iso()}
+                pend["next_try"] = now + _retry_backoff(att)
                 out = "failed"
             else:                                               # final rejection: never resend the unchanged event; pause all sending
                 s["last_error"] = {"result": str(res)[:60], "day": pend["day"], "at": now_iso()}
@@ -526,59 +654,148 @@ def send_if_due(paths, version: str, transport=None, today: str = None, now: flo
         return "failed"
 
 
-def _post_v1(ev, request_id, attempt) -> str:
-    """PostHog capture v1 (https://posthog.com/docs/api/capture-v1). Returns 'ok', 'retry', or 'rejected:<why>'."""
+def flush(paths, version: str = None, transport=None, today: str = None, now: float = None, max_events: int = 5, surface: str = None, budget: float = FLUSH_BUDGET) -> list:
+    """Drain up to `max_events` ready events in one pass within `budget` seconds (None for unbounded). Never raises."""
+    v = version if version is not None else _resolve_version()
+    deadline = (time.monotonic() + max(0.0, float(budget))) if budget is not None else None
+    results = []
+    for _ in range(max(1, int(max_events))):
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        r = send_if_due(paths, v, transport=transport, today=today, now=now, surface=surface, deadline=deadline)
+        results.append(r)
+        if r != "sent":
+            break
+    return results
+
+
+def flush_async(paths, version: str = None, surface: str = None, max_events: int = 5, budget: float = FLUSH_BUDGET) -> str:
+    """Trigger a tracked background flush only when reporting is active, a destination is set, and work is ready."""
+    try:
+        if not live_destination():
+            return "no-destination"
+        s = _load(paths)
+        if not _on(s):
+            return "off"
+        if not s.get("counts") and not s.get("pending") and not s.get("first_pending"):
+            return "not-due"
+        now = time.time()
+        if now < s.get("pause_until", 0):
+            return "paused"
+        pend = s.get("pending")
+        if pend and (now < pend.get("next_try", 0) or now < pend.get("inflight_until", 0)):
+            return "waiting"
+        v = version if version is not None else _resolve_version()
+        surf = _clean_surface(surface)
+        _spawn_bg(lambda: flush(paths, v, max_events=max_events, surface=surf, budget=budget))
+        return "scheduled"
+    except BaseException:
+        return "failed"
+
+
+def _is_loopback(host: str) -> bool:
+    return bool(re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host or ""))
+
+
+def live_destination():
+    """DESTINATION, or None where real sends are not allowed (tests, CI, a git checkout). A local mock always passes.
+    None leaves events queued exactly like a build with no destination: nothing is consumed or marked rejected, so a later
+    installed copy on the same computer still sends its first report."""
+    d = DESTINATION
+    if d and not _is_loopback(d.get("host")) and (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS")
+                                                   or running_from_source()):
+        return None
+    return d
+
+
+def running_from_source() -> bool:
+    """True when this code runs straight out of a git checkout (the repo's own tests, CI, a developer's copy), not from
+    an installed package. Installed copies, from PyPI or from GitHub (pip install git+https://github.com/...), live in
+    site-packages with no pyproject.toml or .git beside them, so they report normally."""
+    root = Path(__file__).resolve().parents[2]
+    return (root / "pyproject.toml").is_file() and (root / ".git").exists()
+
+
+def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
+    """Single PostHog capture v1 HTTP POST. Returns 'ok', 'retry:<why>', or 'rejected:<why>'."""
     import urllib.error
     host = DESTINATION["host"]
-    if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS")) and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):
-        return "rejected:test_guard"       # tests and CI never post to a real host, even if a destination is baked in
+    if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS") or running_from_source()) \
+            and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):
+        return "rejected:test_guard"       # tests, CI and source checkouts never post to the real host
     now = datetime.now(timezone.utc).isoformat()
     body = {"created_at": now, "batch": [ev]}
     req = urllib.request.Request(DESTINATION["host"].rstrip("/") + "/i/v1/analytics/events", data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + DESTINATION["token"], "Content-Type": "application/json",
                                           "User-Agent": "pcmcp-reporting", "PostHog-Sdk-Info": "pcmcp-reporting/1",
                                           "PostHog-Request-Id": request_id, "PostHog-Attempt": str(attempt), "PostHog-Request-Timestamp": now})
+    req_timeout = POST_TIMEOUT if timeout is None else max(0.05, float(timeout))
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:          # no library retries
+        with urllib.request.urlopen(req, timeout=req_timeout) as r:
             data = json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
-        return "retry" if e.code in (404, 408, 429, 500, 502, 503, 504) else "rejected:http_%d" % e.code
-    except Exception:
-        return "retry"
+        return ("retry:http_%d" % e.code) if e.code in (404, 408, 429, 500, 502, 503, 504) else ("rejected:http_%d" % e.code)
+    except Exception as e:
+        return "retry:%s" % type(e).__name__[:30]
     res = (data.get("results") or {}).get(ev["uuid"].lower())
     if res is None:
         return "rejected:no_result"            # a 2xx without our result is not proof of storage
     if res.get("result") in ("ok", "warning"):
         return "ok"
     if res.get("result") == "retry":
-        return "retry"
+        return "retry:receiver_retry"
     return "rejected:" + str(res.get("details", "drop"))[:40]
 
 
-def on_use(paths, ok: bool, transport=None, version: str = None, background: bool = True, today: str = None):
-    """Called once per real MCP tool call. Counts it, and sends the day's event the first time that day has real use.
+def _post_v1(ev, request_id, attempt, deadline: float = None) -> str:
+    """PostHog capture v1 (https://posthog.com/docs/api/capture-v1). Returns 'ok', 'retry', or 'rejected:<why>'.
+    Performs at most 1 fast immediate retry on any transient failure (timeouts included) if sufficient budget remains."""
+    _LAST_RETRY_REASON.value = None
+    if deadline is not None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            _LAST_RETRY_REASON.value = "retry:budget_exceeded"
+            return "retry"
+        first_timeout = min(POST_TIMEOUT, rem)
+    else:
+        first_timeout = POST_TIMEOUT
+    r = _post_v1_once(ev, request_id, attempt, timeout=first_timeout)
+    if r.startswith("retry:"):
+        can_retry = True
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            can_retry = rem > (IMMEDIATE_RETRY_DELAY + 0.2)
+        if can_retry:
+            if IMMEDIATE_RETRY_DELAY > 0:
+                time.sleep(IMMEDIATE_RETRY_DELAY)
+            retry_timeout = POST_TIMEOUT if deadline is None else min(POST_TIMEOUT, max(0.05, deadline - time.monotonic()))
+            r = _post_v1_once(ev, request_id, attempt, timeout=retry_timeout)
+    if r.startswith("retry:"):
+        _LAST_RETRY_REASON.value = r
+        return "retry"
+    return r
+
+
+def on_use(paths, ok: bool, transport=None, version: str = None, background: bool = True, today: str = None, surface: str = None):
+    """Called once per real MCP tool call. Counts it, and drains due events the first time that day has real use.
     An idle running server never calls this, so it is never counted as active. With background=True (the MCP server) the
-    caller returns at once: counting, locking and the network all happen in a daemon thread."""
+    caller returns at once: counting, locking and the network all happen in a tracked daemon thread."""
     if not active(paths):
         return "off"
     today = today or time.strftime(_DAY, time.gmtime())
+    surf = _clean_surface(surface)
 
     def work():
-        record(paths, "mcp_tool", ok, day=today)
+        record(paths, "mcp_tool", ok, day=today, surface=surf)
         st = _load(paths)
-        if (not st.get("counts") and not st.get("pending")) or (not DESTINATION and transport is None):
+        if (not st.get("counts") and not st.get("pending") and not st.get("first_pending")) or (not live_destination() and transport is None):
             return "not-due"
-        v = version
-        if v is None:
-            try:
-                from importlib.metadata import version as _v
-                v = _v("pcmcp")
-            except Exception:
-                v = "unknown"
-        return send_if_due(paths, v, transport=transport, today=today)
+        v = version if version is not None else _resolve_version()
+        results = flush(paths, v, transport=transport, today=today, surface=surf)
+        return "sent" if "sent" in results else (results[-1] if results else "not-due")
 
     if background and transport is None:
-        threading.Thread(target=lambda: _quiet(work), daemon=True).start()
+        _spawn_bg(work)
         return "scheduled"
     return work()
 

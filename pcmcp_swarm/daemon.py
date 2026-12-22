@@ -49,8 +49,15 @@ def poll_once(paths, cfg, channels, limiter, log=print) -> dict:
     result = {"valid_rings": valid, "checkin": None}
     if valid:
         # Many valid rings in one poll coalesce into one check-in.
-        result["checkin"] = check_in(paths, cfg, wake_reason=f"{valid} valid ring(s)")
-        log(f"check-in: {result['checkin']}; back to sleep")
+        try:
+            result["checkin"] = check_in(paths, cfg, wake_reason=f"{valid} valid ring(s)")
+        except Exception as e:  # noqa: BLE001
+            err = f"{type(e).__name__}: {e}"
+            append_jsonl(paths["doorbell"], {"at": now_iso(), "verdict": "checkin_error", "error": err})
+            result["checkin"] = {"accepted": 0, "rejected": 0, "error": err}
+            log(f"check-in error: {e}")
+        else:
+            log(f"check-in: {result['checkin']}; back to sleep")
     return result
 
 
@@ -61,10 +68,21 @@ def listen(paths, cfg, once=False, log=print) -> None:
     log(f"PCMCP listening on {[c.name for c in channels]} (poll {cfg['doorbell']['poll_seconds']}s). Ctrl-C to stop.")
     try:
         while True:
-            poll_once(paths, cfg, channels, limiter, log)
+            try:
+                poll_once(paths, cfg, channels, limiter, log)
+            except Exception as e:  # noqa: BLE001
+                log(f"doorbell poll error: {e}")
+                try:
+                    append_jsonl(paths["doorbell"], {"at": now_iso(), "verdict": "poll_error",
+                                                     "error": f"{type(e).__name__}: {e}"})
+                except Exception:  # noqa: BLE001
+                    pass
             if once:
                 return
             time.sleep(int(cfg["doorbell"]["poll_seconds"]))
     finally:
         for c in channels:
-            c.close()
+            try:
+                c.close()
+            except Exception as e:  # noqa: BLE001
+                log(f"doorbell channel {c.name} close error: {e}")

@@ -20,7 +20,11 @@ def _log(paths, **kw):
 
 
 def check_in(paths, cfg, wake_reason: str) -> dict:
-    registry = reg_mod.load(paths["registry"])
+    try:
+        registry = reg_mod.load(paths["registry"])
+    except Exception as e:  # noqa: BLE001
+        _log(paths, event="checkin_failed", reason=wake_reason, error=f"{type(e).__name__}: {e}")
+        return {"accepted": 0, "rejected": 0, "error": str(e)}
     try:
         channel = get_channel(cfg)
         items = channel.fetch_instructions()
@@ -30,7 +34,11 @@ def check_in(paths, cfg, wake_reason: str) -> dict:
     if not items:
         _log(paths, event="no_instructions", reason=wake_reason, channel=channel.name)
         return {"accepted": 0, "rejected": 0}
-    secret = get_secret(cfg["checkin"]["secret"])
+    try:
+        secret = get_secret(cfg["checkin"]["secret"])
+    except Exception as e:  # noqa: BLE001
+        _log(paths, event="checkin_failed", reason=wake_reason, channel=channel.name, error=f"{type(e).__name__}: {e}")
+        return {"accepted": 0, "rejected": 0, "error": str(e)}
     accepted = rejected = 0
     for raw, meta in items:
         try:
@@ -42,12 +50,24 @@ def check_in(paths, cfg, wake_reason: str) -> dict:
             rejected += 1
             _log(paths, event="batch_rejected", channel=channel.name, ref=meta.get("ref"), reason=str(e),
                  raw_sha256=sha256_bytes(raw))
-            channel.acknowledge(meta, accepted=False)
-            channel.post_receipts({"schema": "pcmcp.batch_receipt", "schema_version": 1, "status": "rejected",
-                                   "reason": str(e), "ref": meta.get("ref"), "at": now_iso()})
+            try:
+                channel.acknowledge(meta, accepted=False)
+            except Exception as ack_err:  # noqa: BLE001
+                _log(paths, event="acknowledge_failed", channel=channel.name, ref=meta.get("ref"),
+                     error=f"{type(ack_err).__name__}: {ack_err}")
+            try:
+                channel.post_receipts({"schema": "pcmcp.batch_receipt", "schema_version": 1, "status": "rejected",
+                                       "reason": str(e), "ref": meta.get("ref"), "at": now_iso()})
+            except Exception as post_err:  # noqa: BLE001
+                _log(paths, event="receipt_failed", channel=channel.name, ref=meta.get("ref"),
+                     error=f"{type(post_err).__name__}: {post_err}")
             continue
         signing.mark_used(paths["used_batches"], batch["batch_id"], channel.name)
-        channel.acknowledge(meta, accepted=True)
+        try:
+            channel.acknowledge(meta, accepted=True)
+        except Exception as ack_err:  # noqa: BLE001
+            _log(paths, event="acknowledge_failed", channel=channel.name, batch_id=batch["batch_id"],
+                 error=f"{type(ack_err).__name__}: {ack_err}")
         _log(paths, event="batch_accepted", channel=channel.name, batch_id=batch["batch_id"], kind=batch["kind"])
         accepted += 1
         try:
@@ -56,8 +76,13 @@ def check_in(paths, cfg, wake_reason: str) -> dict:
             receipt, attachments = {"status": "error", "error": f"{type(e).__name__}: {e}"}, []
         receipt.update(schema="pcmcp.batch_receipt", schema_version=1, batch_id=batch["batch_id"],
                        kind=batch["kind"], delivered_by=channel.name, at=now_iso())
-        where = channel.post_receipts(receipt, attachments)
-        _log(paths, event="receipt_posted", batch_id=batch["batch_id"], status=receipt.get("status"), to=where)
+        try:
+            where = channel.post_receipts(receipt, attachments)
+        except Exception as post_err:  # noqa: BLE001
+            _log(paths, event="receipt_failed", channel=channel.name, batch_id=batch["batch_id"],
+                 status=receipt.get("status"), error=f"{type(post_err).__name__}: {post_err}")
+        else:
+            _log(paths, event="receipt_posted", batch_id=batch["batch_id"], status=receipt.get("status"), to=where)
     return {"accepted": accepted, "rejected": rejected}
 
 

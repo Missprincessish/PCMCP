@@ -1,5 +1,5 @@
-"""Text trigger watcher: Instinct texts Angie's Mac a secret code + a command; the bots do the work and the
-results go back to Instinct by iMessage (a short summary plus attached .txt / .png files).
+"""Text trigger watcher: an agent texts the owner's Mac a secret code + a command; the bots do the work and the
+results go back to the sender by iMessage (a short summary plus attached .txt / .png files).
 
 How the Mac sees the text: it reads the Messages database (~/Library/Messages/chat.db) read-only.
 
@@ -14,14 +14,14 @@ normal sentence is NEVER executed):
     PCMCP-<secret> screenshot                 screenshot of the screen (attached .png)
     PCMCP-<secret> task <name>                one named read-only task from text-tasks.json (attached .txt)
     PCMCP-<secret> browse <alias.index...>   browse approved folders by numbered child directories
-    PCMCP-<secret> run <plan-hash-prefix>     start a plan Angie already SIGNED with her passphrase
+    PCMCP-<secret> run <plan-hash-prefix>     start a plan the owner already SIGNED with their passphrase
 
 SAFETY:
   - The secret is a doorbell, not an approval. Nothing a text can reach writes, moves or deletes, except `run`,
-    and `run` only executes a plan carrying Angie's passphrase signature (verified against the root-owned pin),
-    one-shot per approval, never after her `stop` or a rollback. There is no text command for approve.
+    and `run` only executes a plan carrying the owner's passphrase signature (verified against the root-owned pin),
+    one-shot per approval, never after an owner `stop` or a rollback. There is no text command for approve.
   - iCloud is look-only (drive/icloud.py never opens, writes, moves or deletes). Tasks are fixed, read-only
-    argv from the repo (drive/tasks.py); nothing from a text is passed to them.
+    argv from text-tasks.json or built-in defaults (drive/tasks.py); nothing from a text is passed to them.
   - Only the SHA-256 of the secret is stored (~/.pcmcp/trigger_code.sha256, mode 0600).
   - Each message is acted on at most once, only if new, incoming, from an allowed sender, and within the rate
     limit. Old texts are never replayed. Replies go only to allowed senders and never contain the code.
@@ -46,7 +46,7 @@ import time
 from pathlib import Path
 
 from . import runs
-from ..util import append_jsonl, atomic_write_json, now_iso, read_json, read_jsonl
+from ..util import append_jsonl, atomic_write_json, atomic_write_text, now_iso, read_json, read_jsonl
 
 CODE_RE = re.compile(rb"PCMCP-([A-Za-z0-9]{24,64})[ \t]+(status|inventory|screenshot|screensaver|live|task|browse|run)\b(?:[ \t]+([A-Za-z0-9_.\-]{1,64}))?[ \t]*[.!?]?", re.I)
 READONLY_RE = re.compile(rb"PCMCP[ \t]+(status|inventory|screenshot|screensaver|live|task|browse|read)\b(?:[ \t]+([A-Za-z0-9_.\-]{1,64}))?[ \t]*[.!?]?", re.I)
@@ -59,10 +59,15 @@ def defaults(base: Path) -> dict:
     return {"chat_db": str(Path.home() / "Library" / "Messages" / "chat.db"),
             "code_hash_file": str(base / "trigger_code.sha256"),
             "state_file": str(base / "data" / "state" / "trigger_watch.json"),
-            "brain_name": "Instinct",        # label for the AI that texts commands (any AI can be the brain)
+            "brain_name": "agent",           # label for the AI that texts commands (any AI can be the brain)
             "allowed_senders": [],           # REQUIRED, e.g. ["+15551234567"]; the watcher refuses to start without one
+            "browse_roots": {
+                "downloads": str(Path.home() / "Downloads"),
+                "documents": str(Path.home() / "Documents"),
+                "icloud": str(Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"),
+            },
             "poll_seconds": 5, "max_age_seconds": 900, "rate_limit": {"max": 6, "window_seconds": 600},
-            # Results back to Instinct: "messages" = iMessage/SMS reply via the Messages app; "none" = off;
+            # Results back to sender: "messages" = iMessage/SMS reply via the Messages app; "none" = off;
             # "file" = append to reply_file (offline tests).
             "reply": "messages", "reply_file": str(base / "data" / "logs" / "text_replies.jsonl"),
             "icloud_root": str(Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"),
@@ -72,7 +77,7 @@ def defaults(base: Path) -> dict:
             "attach_max_bytes": 50 * 1024 * 1024}
 
 
-# ---------------------------------------------------------------- replies to Instinct
+# ---------------------------------------------------------------- replies to sender
 
 _SEND_TEXT_SCRIPT = '''on run argv
   set who to item 1 of argv
@@ -125,7 +130,7 @@ def _attachment_recorded(t: dict, staged_name: str, from_unix: float = 0.0):
 
 
 def send_reply(t: dict, to: str, msg: str, attachments: list | None = None) -> dict:
-    """Send a result back to Instinct: a short text plus optional files. Arguments go to osascript as argv
+    """Send a result back to the allowed sender: a short text plus optional files. Arguments go to osascript as argv
     (never pasted into the script). Files are copied to a staging folder Messages can read."""
     how = t.get("reply", "messages")
     allowed = {x.strip().lower() for x in t.get("allowed_senders", []) if x.strip()}
@@ -252,18 +257,14 @@ def setup(t: dict) -> str:
     """OWNER: make a new secret code. Prints it once; stores only its hash."""
     code = secrets.token_urlsafe(32).replace("-", "").replace("_", "")[:32]
     p = Path(t["code_hash_file"]).expanduser()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(p) + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(hashlib.sha256(code.encode()).hexdigest() + "\n")
-    os.replace(str(p) + ".tmp", p)
+    atomic_write_text(p, hashlib.sha256(code.encode()).hexdigest() + "\n", mode=0o600)
     return f"PCMCP-{code}"
 
 
 def _code_hash(t: dict) -> str:
     p = Path(t["code_hash_file"]).expanduser()
     if not p.exists():
-        raise FileNotFoundError("no trigger code yet: Angie runs `python3 -m pcmcp_swarm drive trigger-setup`")
+        raise FileNotFoundError("no trigger code yet: run `python3 -m pcmcp_swarm drive trigger-setup` (see CONTROL.md)")
     return p.read_text().strip()
 
 
@@ -315,9 +316,9 @@ class Watcher:
         self.state_path = Path(t["state_file"]).expanduser()
         self.cli_module = cli_module or _current_cli_module()
         self.allowed = {s.strip().lower() for s in t.get("allowed_senders", []) if s.strip()}
-        self.brain = str(t.get("brain_name") or "Instinct")     # PCMCP works with any AI; this only labels the evidence
+        self.brain = str(t.get("brain_name") or "agent")        # PCMCP works with any AI; this only labels the evidence
         if not self.allowed:   # SAFETY: fail closed; never answer (or attach files to) an unknown number
-            raise ValueError("drive.trigger.allowed_senders is empty; add Instinct's number to ~/.pcmcp/config.json first")
+            raise ValueError("drive.trigger.allowed_senders is empty; add an allowed sender to ~/.pcmcp/config.json first")
         self.running = []
         self.started_at = time.time()   # listener uptime reference (resets on each watcher restart)
 
@@ -403,7 +404,7 @@ class Watcher:
         elif cmd == "inventory" and (arg or "drive") not in ("drive", "icloud", "missing"):
             why = "inventory takes drive, icloud or missing"
         elif cmd == "read" and not arg:
-            why = "read needs indexed file and chunk (try browse rescue)"
+            why = "read needs indexed file and chunk (try browse help)"
         elif cmd == "browse" and not arg:
             why = "browse needs an alias (try browse help)"
         elif cmd == "task" and not arg:
@@ -505,18 +506,20 @@ class Watcher:
             return dict(base, acted=True, _reply_text=snap["text"])
         if cmd == "read":
             from . import browse
+            roots = browse.load_roots(self.t.get("browse_roots"))
             try:
-                message = browse.read_chunk(arg)
+                message = browse.read_chunk(arg, roots=roots)
             except (ValueError, OSError, UnicodeError) as e:
                 return dict(base, acted=False, refused=str(e)[:250])
             return dict(base, acted=True, _reply_text=message, _attach=[])
         if cmd == "browse":
             from . import browse
+            roots = browse.load_roots(self.t.get("browse_roots"))
             try:
                 if arg.startswith("findread."):
-                    reply = browse.find_read(arg.removeprefix("findread."))
+                    reply = browse.find_read(arg.removeprefix("findread."), roots=roots)
                     return dict(base, acted=True, _reply_text=reply, _attach=[])
-                result = browse.run(arg, req / "browse.txt")
+                result = browse.run(arg, req / "browse.txt", roots=roots)
             except (ValueError, OSError) as e:
                 return dict(base, acted=False, refused=str(e)[:250])
             listing = (req / "browse.txt").read_text(encoding="utf-8")
@@ -562,7 +565,7 @@ class Watcher:
             return dict(base, acted=True, _reply_text="PCMCP started both language baselines. Results will follow.")
         if cmd == "task":
             from . import tasks
-            known = tasks.load()
+            known = tasks.load(self.dcfg.get("tasks_file"))
             t = known["tasks"].get(arg)
             if not t:
                 return dict(base, acted=False, refused=f"unknown task {arg!r}; allowed: {', '.join(sorted(known['tasks']))}")
@@ -621,7 +624,7 @@ class Watcher:
         if len(plans) != 1:
             return dict(base, acted=False, refused=f"plan prefix {arg} matched {len(plans)} plans in run {run_dir.name} "
                                                    "(the plan must have been validated in this run first)")
-        # A text never overrides Angie: not after a stop, not after a rollback, and one run per approval.
+        # A text never overrides the owner: not after a stop, not after a rollback, and one run per approval.
         from . import owner, planfile
         h = planfile.plan_hash(planfile.load_plan(plans[0]))
         st = read_json(run_dir / "status.json", {}) or {}
@@ -630,15 +633,15 @@ class Watcher:
         if st.get("mode") == "run" and st.get("state") in ("running", "paused", "starting"):
             why = "a run is already in progress"
         elif runs.control_state(run_dir) == "stop":
-            why = "Angie stopped this run; only she can resume it"
+            why = "the owner stopped this run; only the owner can resume it"
         elif (run_dir / "rollback_receipts.jsonl").exists() or (run_dir / "rollback_summary.json").exists():
             why = "this run was rolled back; a new inventory, plan and approval are needed"
         else:
             appr = owner.verify_approval(self.dcfg, run_dir, h)
             if not appr:
-                why = f"plan {h[:12]} has no valid owner signature for this run (Angie must approve it with her passphrase)"
+                why = f"plan {h[:12]} has no valid owner signature for this run (owner must approve it with their passphrase)"
             elif any(u.get("signature_file") == appr["signature_file"] for u in read_jsonl(used_path)):
-                why = "that approval was already used by a texted run; Angie must approve again"
+                why = "that approval was already used by a texted run; owner must approve again"
             elif (read_json(run_dir / "summary.json", {}) or {}).get("plan_hash") == h:
                 why = "this plan already ran in this run folder"
         if why:
@@ -655,7 +658,7 @@ class Watcher:
                     _reply_text=f"PCMCP run started for plan {plans[0].stem[5:13]} in run {run_dir.name}. I will text the result.")
 
     def check_finished(self) -> list:
-        """When a texted job ends, send Instinct the result (summary + attached files)."""
+        """When a texted job ends, send the allowed sender the result (summary + attached files)."""
         out, still = [], []
         for job in self.running:
             if job["kind"] in ("inventory_icloud", "inventory_missing"):

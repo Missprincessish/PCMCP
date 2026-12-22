@@ -7,7 +7,11 @@ It only runs when the dashboard asks (the dashboard asks once when it opens, and
 the check off in Settings). The answer is kept in memory for six hours so repeated opens do not repeat the request."""
 from __future__ import annotations
 
+import importlib.util
 import re
+import shutil
+import subprocess
+import sys
 import threading
 import time
 
@@ -20,6 +24,58 @@ TTL = 6 * 3600
 _fetch = get_json            # tests replace this; production always uses the https-only helper
 _cache: dict = {}
 _lock = threading.Lock()
+_UNSET = object()
+
+
+def _is_uvx_cache(path: str) -> bool:
+    """True when path points inside an ephemeral uvx cache (.../uv/.../archive-v0/...)."""
+    parts = [p for p in re.split(r"[/\\]+", str(path or "").lower()) if p]
+    try:
+        uv_idx = parts.index("uv")
+    except ValueError:
+        return False
+    return "archive-v0" in parts[uv_idx + 1:]
+
+
+def _detect_installer(
+    latest: str,
+    *,
+    executable: str | None = None,
+    prefix: str | None = None,
+    has_pip: bool | None = None,
+    uv_path: object = _UNSET,
+) -> tuple[list[str] | None, str | None, str | None]:
+    """Choose how to upgrade PCMCP in this Python environment, or explain why in-place upgrade cannot run."""
+    exe = sys.executable if executable is None else executable
+    pref = sys.prefix if prefix is None else prefix
+    if _is_uvx_cache(exe) or _is_uvx_cache(pref):
+        return (
+            None,
+            None,
+            f"PCMCP is running from a temporary uvx cache and cannot be updated in place. "
+            f"Restart with: uvx --refresh pcmcp=={latest}",
+        )
+    pip_ok = (importlib.util.find_spec("pip") is not None) if has_pip is None else bool(has_pip)
+    if pip_ok:
+        return (
+            [exe, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", f"pcmcp=={latest}"],
+            "pip",
+            None,
+        )
+    uv = shutil.which("uv") if uv_path is _UNSET else uv_path
+    if uv:
+        return (
+            [str(uv), "pip", "install", "--python", exe, "--upgrade", f"pcmcp=={latest}"],
+            "uv",
+            None,
+        )
+    return (
+        None,
+        None,
+        f"This Python environment does not have pip or uv available. "
+        f"Update with uv (uv pip install --python {exe} --upgrade pcmcp=={latest} or uv tool upgrade pcmcp) "
+        f"or bootstrap pip with: {exe} -m ensurepip --upgrade.",
+    )
 
 
 def parse(v: str):
@@ -49,12 +105,18 @@ def check(current: str, now=time.time) -> dict:
             "notes_url": NOTES_URL.format(v=latest) if newer else None}
 
 
-def apply(current: str, run=None) -> dict:
+def apply(
+    current: str,
+    run=None,
+    *,
+    executable: str | None = None,
+    prefix: str | None = None,
+    has_pip: bool | None = None,
+    uv_path: object = _UNSET,
+) -> dict:
     """One-click update: install the newest PCMCP from PyPI into THIS Python (the one running the dashboard).
     Only the 'pcmcp' package at the exact version PyPI just reported is requested. Returns what happened, with
-    pip's last lines on failure so the page can show the real reason."""
-    import subprocess
-    import sys
+    installer output's last lines on failure so the page can show the real reason."""
     _cache.pop("v", None)
     info = check(current)
     if info.get("error"):
@@ -62,16 +124,37 @@ def apply(current: str, run=None) -> dict:
     if not info.get("newer"):
         return {"installed": False, "up_to_date": True, "current": current, "latest": info.get("latest")}
     latest = info["latest"]
-    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", f"pcmcp=={latest}"]
+    exe = sys.executable if executable is None else executable
+    cmd, tool, err = _detect_installer(
+        latest,
+        executable=exe,
+        prefix=prefix,
+        has_pip=has_pip,
+        uv_path=uv_path,
+    )
+    if err or not cmd:
+        return {"installed": False, "error": err or "could not determine how to update this Python environment."}
     run = run or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=600))
     try:
         r = run(cmd)
     except (OSError, subprocess.SubprocessError) as e:
-        return {"installed": False, "error": f"could not run pip: {e}"}
+        return {"installed": False, "error": f"could not run {tool}: {e}"}
     full = ((r.stdout or "") + (r.stderr or "")).strip()
     tail = "\n".join(full.splitlines()[-8:])
     if r.returncode != 0:
-        hint = (" This Python is managed by another tool; update with that tool (for example: pipx upgrade pcmcp)."
-                if "externally-managed" in full else "")
-        return {"installed": False, "error": "pip could not install the update." + hint, "detail": tail}
+        low = full.lower()
+        if "no module named pip" in low:
+            hint = (
+                " This Python environment does not include pip; update with your installer "
+                "(for example: uv tool upgrade pcmcp or pipx upgrade pcmcp) "
+                f"or bootstrap pip with: {exe} -m ensurepip --upgrade."
+            )
+        elif "externally-managed" in low:
+            hint = (
+                " This Python is managed by another tool; update with that tool "
+                "(for example: uv tool upgrade pcmcp or pipx upgrade pcmcp)."
+            )
+        else:
+            hint = ""
+        return {"installed": False, "error": f"{tool} could not install the update." + hint, "detail": tail}
     return {"installed": True, "from": current, "to": latest, "restarting": True, "detail": tail}

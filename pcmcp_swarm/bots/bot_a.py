@@ -35,6 +35,8 @@ def create_folder(order, mode):
 def create_file(order, mode):
     params = order["params"]
     p = check_path(order, params["path"])
+    if p.exists() and p.is_dir():
+        raise Refuse(f"a folder already exists where the file should be: {p}")
     data = _content(params)
     want = sha256_bytes(data)
     cur = sha256_file(p)
@@ -55,11 +57,18 @@ def create_file(order, mode):
     if sha256_file(p) != want:
         tmp = p.with_name(p.name + ".pcmcp-tmp")
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, p)
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, p)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     return {"status": "done", "dst": str(p), "files": [file_rec("dst", p, intent["sha256_before"], sha256_file(p))],
             "undo": {"kind": "unstage_created_file", "path": str(p), "sha256": want,
                      "restore_overwritten": str(staged_old) if staged_old else None,

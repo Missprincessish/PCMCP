@@ -1,6 +1,6 @@
 // AI Agents, Advertising and Business pages (1.5.0): several real sources per page, each its own card. Real values only.
 import { useEffect, useState } from 'react'
-import type { Connection, MetricInfo } from './pcmcp-client.js'
+import type { Connection, MetricInfo } from '@pcmcp-client'
 import { useLive, ago, formatValue, metricLabel, LiveStatusBar } from './live'
 import { StatusPill, pillFor, statusDetail, canPickFolder, pickFolder } from './files'
 
@@ -50,14 +50,14 @@ export function SourcesPage({ territory, notify, openModal }: { territory: strin
   const anyTracking = mine.some(c => pillFor(c) === 'tracking')
   return <div className="dashboard-page sources-page" data-sources-page={territory}>
     <div className="page-heading"><div><span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><StatusPill kind={anyTracking ? 'tracking' : 'notconnected'} /> {title.toUpperCase()}</span><h1>{title}</h1><p>{sub}</p></div></div>
-    {L.status !== 'paired' && <LiveStatusBar openModal={openModal} notify={notify} />}
+    {(L.status !== 'paired' || L.failedEndpoints.length > 0) && <LiveStatusBar openModal={openModal} notify={notify} />}
     {territory === 'business' && L.status === 'paired' && <Funnel />}
     {L.status === 'paired' && <>
       <div className="folder-grid">{mine.map(c => <SourceCard key={c.id} c={c} opt={(SOURCE_OPTIONS[territory] || []).find(o => o.type === c.type)!} notify={notify} />)}</div>
       {!mine.length && <div className="empty-state" data-empty-state><b>Nothing connected on this page yet</b><span>Pick a source below. Every number shown here comes from it; nothing is made up.</span></div>}
       <h3 style={{ margin: '18px 0 8px' }}>Add a source</h3>
       {!L.manage && <p className="real-note">This page can only look right now. Use "Allow adding connections" on Add Connection to add one.</p>}
-      <div className="connection-grid">{(SOURCE_OPTIONS[territory] || []).map(o => <article className="connection-card state-notconnected" key={o.type + (o.fixed?.kind || '')}><header><h3 style={{ margin: 0 }}>{o.title}</h3>{o.key ? <small style={{ opacity: .7 }}>needs your key</small> : <small style={{ opacity: .7 }}>no key needed</small>}</header><p style={{ height: 'auto', fontSize: 11 }}>{o.blurb}</p>
+      <div className="connection-grid">{(SOURCE_OPTIONS[territory] || []).map(o => <article className="connection-card state-notconnected" key={o.type + (o.fixed?.kind || '')}><header><h3 style={{ margin: 0 }}>{o.title}</h3><small className="key-badge">{o.key ? 'needs your key' : 'no key needed'}</small></header><p style={{ height: 'auto', fontSize: 11 }}>{o.blurb}</p>
         {o.help && <p style={{ height: 'auto', fontSize: 11 }}><a href={o.help[1]} target="_blank" rel="noopener noreferrer">{o.help[0]} ↗</a></p>}
         {L.manage && <div className="connection-actions"><button data-add-source={o.type} onClick={() => setAdding(adding === o ? null : o)}>{adding === o ? 'Close' : 'Connect'}</button></div>}
         {adding === o && <AddSource opt={o} notify={notify} done={() => setAdding(null)} />}</article>)}</div>

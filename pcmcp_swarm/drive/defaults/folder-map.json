@@ -1,0 +1,15 @@
+{
+  "schema": "pcmcp.folder_map",
+  "schema_version": 2,
+  "_about": "Default Google Drive folder map created by `pcmcp drive init`. Edit folder names or add folders here; no code changes needed. Paths are relative to the Drive root (or a test folder) and use '/' between folders. Notes are guidance for whoever writes a plan; the swarm never reads them to decide destinations. Any folder not listed here must be declared in the plan's new_folders_declared. Add never_move_rules entries to lock sensitive folders or skip specific moves.",
+  "review_folder": "Review - Not Sure",
+  "folders": [
+    {"path": "Documents", "note": "General documents, notes, and reference files"},
+    {"path": "Media", "note": "Photos, videos, and audio files"},
+    {"path": "Financial", "note": "Statements, invoices, receipts, and tax records (metadata only; never open contents)"},
+    {"path": "Projects", "note": "One subfolder per active project"},
+    {"path": "Archive", "note": "Older files kept for reference"},
+    {"path": "Review - Not Sure", "note": "Anything unclear lands here for the owner to sort by hand"}
+  ],
+  "never_move_rules": []
+}
