@@ -1,4 +1,4 @@
-"""Evaluate Instinct-authored language cases against an isolated experimental AI database.
+"""Evaluate agent-authored language cases against an isolated experimental AI database.
 
 The AI package is private and not part of this repo. Point the experiment at a local
 install with PCMCP_EXPERIMENT_PKG (Python package), PCMCP_EXPERIMENT_ROOT (import path)
