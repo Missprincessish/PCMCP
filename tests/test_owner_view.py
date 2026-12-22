@@ -111,7 +111,7 @@ class AutoCollect(unittest.TestCase):
         cfg = {"data_dir": str(tmp / "data"), "analytics": {"retention_days": 90}}
         paths = config_mod.data_paths(cfg); paths["analytics"].mkdir(parents=True, exist_ok=True)
         eng = Engine(cfg, paths)
-        c = eng.add("pypi", "p", {"package": "x", "api_base": "http://127.0.0.1:%d" % web.server_port}, None, None, ["pypi.downloads_daily_with_mirrors"]); eng.close()
+        c = eng.add("pypi", "p", {"package": "x", "api_base": f"http://127.0.0.1:{web.server_port:d}"}, None, None, ["pypi.downloads_daily_with_mirrors"]); eng.close()
         srv = Srv(cfg, paths); stop = threading.Event()
         th = threading.Thread(target=api._auto_collect, args=(srv, 6, stop, 0.05, 0.2), daemon=True); th.start()
         import time; time.sleep(1.5); stop.set(); th.join(2); web.shutdown()
