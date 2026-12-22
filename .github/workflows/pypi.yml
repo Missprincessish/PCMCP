@@ -123,14 +123,16 @@ jobs:
       - name: Build and validate distributions
         run: |
           python3 -m pip install --upgrade build twine
-          python3 -m build
+          python3 -m build --sdist --wheel   # both from the source tree, so the wheel keeps the Mac app
+          python3 scripts/split_wheels.py dist
+          ls -la dist
           twine check --strict dist/*
-      - name: Smoke-test wheel in clean virtualenv
+      - name: Smoke-test wheels in clean virtualenv
         env:
           PCMCP_NO_REAL_REPORTS: "1"
         run: |
           python3 -m venv /tmp/pcmcp-wheel-smoke
-          /tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/*.whl
+          /tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/pcmcp-*-py3-none-any.whl
           (
             cd /tmp
             /tmp/pcmcp-wheel-smoke/bin/pcmcp --help >/dev/null
@@ -149,12 +151,29 @@ jobs:
           css = list(assets.glob("index-*.css"))
           assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in wheel: {list(assets.iterdir())}"
           app_bin = pkg / "app" / "bin"
-          assert (app_bin / "PCMCP").is_file(), f"Missing {app_bin / 'PCMCP'}"
-          assert (app_bin / "AppIcon.icns").is_file(), f"Missing {app_bin / 'AppIcon.icns'}"
-          assert not (app_bin / "SHA256SUMS").exists(), f"Unexpected SHA256SUMS in {app_bin}"
-          print(f"Wheel smoke test OK: {pkg} ({js[0].name}, {css[0].name})")
+          assert not app_bin.exists(), f"Unexpected Mac app binaries in py3-none-any wheel: {list(app_bin.iterdir())}"
+          print(f"Slim wheel smoke test OK: {pkg} ({js[0].name}, {css[0].name})")
           PY
           )
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          mac_wheels = sorted(Path("dist").glob("pcmcp-*-py3-none-macosx_12_0_universal2.whl"))
+          assert len(mac_wheels) == 1, f"Expected 1 macOS wheel in dist/, found {[p.name for p in mac_wheels]}"
+          with zipfile.ZipFile(mac_wheels[0]) as zf:
+              names = set(zf.namelist())
+              assert "pcmcp_swarm/analytics/ui/index.html" in names, "Missing UI index.html in macOS wheel"
+              js = [n for n in names if n.startswith("pcmcp_swarm/analytics/ui/assets/index-") and n.endswith(".js")]
+              css = [n for n in names if n.startswith("pcmcp_swarm/analytics/ui/assets/index-") and n.endswith(".css")]
+              assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in macOS wheel: {js + css}"
+              assert "pcmcp_swarm/app/bin/PCMCP" in names, "Missing pcmcp_swarm/app/bin/PCMCP in macOS wheel"
+              assert "pcmcp_swarm/app/bin/AppIcon.icns" in names, "Missing pcmcp_swarm/app/bin/AppIcon.icns in macOS wheel"
+              assert "pcmcp_swarm/app/bin/SHA256SUMS" not in names, "Unexpected SHA256SUMS in macOS wheel"
+              mode = (zf.getinfo("pcmcp_swarm/app/bin/PCMCP").external_attr >> 16) & 0o777
+              assert mode == 0o755, f"Expected 0755 permissions on PCMCP binary, got {oct(mode)}"
+          print(f"macOS wheel verification OK: {mac_wheels[0].name}")
+          PY
           rm -rf /tmp/pcmcp-wheel-smoke
       - name: Generate distribution checksums
         run: |

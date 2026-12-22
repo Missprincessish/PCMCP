@@ -69,17 +69,19 @@ shasum -a 256 pcmcp_swarm/app/bin/PCMCP pcmcp_swarm/app/bin/AppIcon.icns
 
 Committed binaries in `pcmcp_swarm/app/bin/` are kept in git so local editable installs work out of the box, while CI (`build-macos-app` in `.github/workflows/pypi.yml`) always recompiles them from source on `macos-latest` and verifies their SHA-256 digests before building release wheels.
 
-### 4. Build distributions, `twine check --strict`, and Release Packaging Parity
+### 4. Build distributions, split platform wheels, and run `twine check --strict`
 
 ```bash
 python3 -m pip install --upgrade build twine
-python3 -m build
+python3 -m build --sdist --wheel
+python3 scripts/split_wheels.py dist
 twine check --strict dist/*
 ```
 
 Verify the built distributions:
 
-- Confirm `dist/*.whl` contains `pcmcp_swarm/app/bin/PCMCP` and `pcmcp_swarm/app/bin/AppIcon.icns`.
+- Confirm `dist/pcmcp-*-py3-none-macosx_12_0_universal2.whl` contains `pcmcp_swarm/app/bin/PCMCP` (`0755`) and `pcmcp_swarm/app/bin/AppIcon.icns`.
+- Confirm `dist/pcmcp-*-py3-none-any.whl` and `dist/pcmcp-*.tar.gz` do not contain `pcmcp_swarm/app/bin/`.
 - Confirm no stray `SHA256SUMS` or `SHA256SUMS.txt` files exist inside `dist/` or `pcmcp_swarm/app/bin/`.
 - When generating release checksums for `dist/*`, write `SHA256SUMS.txt` to a directory outside `dist/` so `pypa/gh-action-pypi-publish` only sees distribution archives.
 
@@ -87,7 +89,7 @@ Verify the built distributions:
 
 ```bash
 python3 -m venv /tmp/pcmcp-wheel-smoke
-/tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/*.whl
+/tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/pcmcp-*-py3-none-any.whl
 (
   cd /tmp
   PCMCP_NO_REAL_REPORTS=1 /tmp/pcmcp-wheel-smoke/bin/pcmcp --help >/dev/null
@@ -106,12 +108,29 @@ js = list(assets.glob("index-*.js"))
 css = list(assets.glob("index-*.css"))
 assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in wheel: {list(assets.iterdir())}"
 app_bin = pkg / "app" / "bin"
-assert (app_bin / "PCMCP").is_file(), f"Missing {app_bin / 'PCMCP'}"
-assert (app_bin / "AppIcon.icns").is_file(), f"Missing {app_bin / 'AppIcon.icns'}"
-assert not (app_bin / "SHA256SUMS").exists(), f"Unexpected SHA256SUMS in {app_bin}"
-print(f"Wheel smoke test OK: {pkg} ({js[0].name}, {css[0].name})")
+assert not app_bin.exists(), f"Unexpected Mac app binaries in py3-none-any wheel: {list(app_bin.iterdir())}"
+print(f"Slim wheel smoke test OK: {pkg} ({js[0].name}, {css[0].name})")
 PY
 )
+python3 - <<'PY'
+import zipfile
+from pathlib import Path
+
+mac_wheels = sorted(Path("dist").glob("pcmcp-*-py3-none-macosx_12_0_universal2.whl"))
+assert len(mac_wheels) == 1, f"Expected 1 macOS wheel in dist/, found {[p.name for p in mac_wheels]}"
+with zipfile.ZipFile(mac_wheels[0]) as zf:
+    names = set(zf.namelist())
+    assert "pcmcp_swarm/analytics/ui/index.html" in names, "Missing UI index.html in macOS wheel"
+    js = [n for n in names if n.startswith("pcmcp_swarm/analytics/ui/assets/index-") and n.endswith(".js")]
+    css = [n for n in names if n.startswith("pcmcp_swarm/analytics/ui/assets/index-") and n.endswith(".css")]
+    assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in macOS wheel: {js + css}"
+    assert "pcmcp_swarm/app/bin/PCMCP" in names, "Missing pcmcp_swarm/app/bin/PCMCP in macOS wheel"
+    assert "pcmcp_swarm/app/bin/AppIcon.icns" in names, "Missing pcmcp_swarm/app/bin/AppIcon.icns in macOS wheel"
+    assert "pcmcp_swarm/app/bin/SHA256SUMS" not in names, "Unexpected SHA256SUMS in macOS wheel"
+    mode = (zf.getinfo("pcmcp_swarm/app/bin/PCMCP").external_attr >> 16) & 0o777
+    assert mode == 0o755, f"Expected 0755 permissions on PCMCP binary, got {oct(mode)}"
+print(f"macOS wheel verification OK: {mac_wheels[0].name}")
+PY
 rm -rf /tmp/pcmcp-wheel-smoke
 ```
 
@@ -121,5 +140,5 @@ During PyPI releases (`.github/workflows/pypi.yml`), the pipeline runs four leas
 
 1. `verify` (`contents: read`): runs unit tests, core and analytics selftests, Node frontend checks, `scripts/install_ui.py --check`, and UI bundle provenance verification.
 2. `build-macos-app` (`contents: read`, `macos-latest`, `needs: verify`): compiles the universal macOS app shell (`arm64` + `x86_64`), records `SHA256SUMS`, and uploads `macos-app-shell-universal`.
-3. `build` (`contents: read`, `needs: [verify, build-macos-app]`): downloads `macos-app-shell-universal`, verifies `SHA256SUMS` with `sha256sum -c`, installs `PCMCP` (`0755`) and `AppIcon.icns` (`0644`) into `pcmcp_swarm/app/bin/`, builds `dist/*` with `python3 -m build`, runs `twine check --strict dist/*`, smoke-tests the wheel in a clean `--no-deps` virtualenv, generates `SHA256SUMS.txt` outside `dist/` (uploaded as `pypi-dist-checksums`), and uploads `dist/` as `pypi-dist-${{ github.run_id }}`.
+3. `build` (`contents: read`, `needs: [verify, build-macos-app]`): downloads `macos-app-shell-universal`, verifies `SHA256SUMS` with `sha256sum -c`, installs `PCMCP` (`0755`) and `AppIcon.icns` (`0644`) into `pcmcp_swarm/app/bin/`, builds `dist/*` with `python3 -m build --sdist --wheel`, splits platform wheels via `scripts/split_wheels.py dist`, runs `twine check --strict dist/*`, smoke-tests the slim wheel in a clean `--no-deps` virtualenv and verifies the macOS wheel contents, generates `SHA256SUMS.txt` outside `dist/` (uploaded as `pypi-dist-checksums`), and uploads `dist/` as `pypi-dist-${{ github.run_id }}`.
 4. `publish` (`contents: read`, `id-token: write`, `attestations: write`, `needs: build`): downloads `pypi-dist-${{ github.run_id }}`, generates build provenance attestations for `dist/*` via `actions/attest-build-provenance@v2`, and publishes to PyPI via trusted publishing (`pypa/gh-action-pypi-publish@release/v1`).
