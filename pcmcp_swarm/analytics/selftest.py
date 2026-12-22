@@ -84,6 +84,7 @@ for line in sys.stdin:
 
 
 def main(argv=None) -> int:
+    os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (set only when run as a selftest, never on import; its child processes inherit this)
     from pcmcp_swarm import config as config_mod
     from pcmcp_swarm.analytics import connectors, telemetry, notion_report
     from pcmcp_swarm.analytics.connectors import ConnectorError, mcp_client

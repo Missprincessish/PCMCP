@@ -12,6 +12,7 @@ TOKEN = "t" * 32
 
 
 def main() -> int:
+    os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (set only when run as a selftest, never on import; its child processes inherit this)
     tmp = tempfile.mkdtemp(prefix="pcmcp_http_selftest_")
     os.environ["HOME"] = tmp
     os.environ["PCMCP_CONFIG"] = os.path.join(tmp, "config.json")
