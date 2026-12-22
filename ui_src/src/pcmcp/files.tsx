@@ -1,7 +1,7 @@
 // Files & Storage (1.5.0): many folders, each its own named card, grouped into project tabs. Real readings only.
 import { useMemo, useRef, useState } from 'react'
-import { statusTag } from './pcmcp-client.js'
-import type { Connection } from './pcmcp-client.js'
+import { statusTag } from '@pcmcp-client'
+import type { Connection } from '@pcmcp-client'
 import { useLive, ago, formatValue, LiveStatusBar, IN_APP } from './live'
 
 export type PillKind = 'tracking' | 'notconnected' | 'noconnector' | 'error' | 'paused' | 'pending'
@@ -45,7 +45,7 @@ export function FilesPage({ notify, openModal }: { notify: (s: string) => void; 
   return <div className="dashboard-page files-page" data-files-page>
     <div className="page-heading"><div><span>{folders.some(f => pillFor(f) === 'tracking') ? 'TRACKING' : 'NOT CONNECTED'} / FILES & STORAGE</span><h1>Files & Storage</h1><p>Watch as many folders as you like. Each folder is its own card with a name you choose, grouped into project tabs. PCMCP reads names, sizes and dates only, never file contents.</p></div>
       <div className="heading-actions">{L.status === 'paired' && L.manage && <button className="primary-button" data-add-folder onClick={() => setAdding(!adding)}>{adding ? 'Close' : '+ Add folder'}</button>}</div></div>
-    {L.status !== 'paired' && <LiveStatusBar openModal={openModal} notify={notify} />}
+    {(L.status !== 'paired' || L.failedEndpoints.length > 0) && <LiveStatusBar openModal={openModal} notify={notify} />}
     {L.status === 'paired' && !L.manage && <p className="real-note">This page can only look right now. Use "Allow adding connections" on Add Connection to add folders.</p>}
     <div className="project-tabs" role="tablist" aria-label="Project tabs">
       <button ref={allTabRef} type="button" role="tab" aria-selected={tab === '__all'} className={tab === '__all' ? 'active' : ''} onClick={() => setTab('__all')}>All folders<em>{folders.length}</em></button>
