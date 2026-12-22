@@ -2,7 +2,7 @@
 // with its demo data when PCMCP is not running, not paired, or a territory has no real connection.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { PcmcpClient, statusTag } from './pcmcp-client.js'
-import { systemNotify } from './prefs'
+import { askNotifyPermission, systemNotify } from './prefs'
 import type { Connection, MetricInfo } from './pcmcp-client.js'
 
 // Served by `pcmcp analytics serve` (any port): use the page's own origin. Vite dev server (5173) or an explicit env keeps the old default.
@@ -370,7 +370,7 @@ export function WatchRules({ notify }: { notify: (s: string) => void }) {
     const spec: any = { id: `rule-${Date.now().toString(36)}`, source, comparison }
     if (field.trim()) spec.field = field.trim()
     if (needsNum) { const t = Number(threshold); if (!Number.isFinite(t)) { setErr('This condition needs a numeric threshold'); return } spec.threshold = t }
-    try { await L.client.addRule(spec); await L.refresh(); notify('Watch rule added. When it fires, it records a receipt and a notification. It never runs actions.') } catch (e: any) { setErr(e.message) }
+    try { await L.client.addRule(spec); await L.refresh(); askNotifyPermission(); notify('Watch rule added. When it fires, it records a receipt and a notification. It never runs actions.') } catch (e: any) { setErr(e.message) }
   }
   return <section className="custom-connection" data-live-rules style={{ display: 'block' }}>
     <span>WATCH RULES · YOUR PCMCP</span>

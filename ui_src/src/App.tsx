@@ -5,6 +5,8 @@ import { FilesPage, StatusPill, pillFor } from './pcmcp/files'
 import { ReportBuilder, AllNumbers } from './pcmcp/report'
 import { SourcesPage } from './pcmcp/sources'
 import { usePref, P, blip, quip, greeting, askNotifyPermission } from './pcmcp/prefs'
+import { callNativeBridge, hasNativeBridge, registerNativeToastHandler } from './pcmcp/bridge'
+import type { BridgeResult } from './pcmcp/bridge'
 import { buildReport } from './pcmcp/report'
 import { RealQuestBoard, RealQuestJournal, RealBossBattles, RealGameFeed, RealGameConnections, RealCompanions, RealAchievements, RealTrophyVault, RealTerritoryDetail, RealCharacter, RealGameSetup } from './pcmcp/game-real'
 import { DisclosureButton, ToggleSwitch } from './pcmcp/controls'
@@ -54,16 +56,17 @@ function usePersistentState<T>(key: string, initial: T) {
   return [value, setValue] as const
 }
 
-function downloadDemoFile(name: string, data: unknown) {
-  const w = (window as any).webkit?.messageHandlers?.pcmcp
-  if (w) { w.postMessage({ cmd: 'save', name, data: typeof data === 'string' ? data : JSON.stringify(data, null, 2) }); return }   // PCMCP app: native Save dialog
-  const blob = new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)], { type: 'application/json' })
+function downloadDemoFile(name: string, data: unknown): Promise<BridgeResult> {
+  const serialized = typeof data === 'string' ? data : JSON.stringify(data, null, 2)
+  if (hasNativeBridge()) return callNativeBridge('save', { name, data: serialized })   // PCMCP app: native Save dialog
+  const blob = new Blob([serialized], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
   link.download = name
   link.click()
   URL.revokeObjectURL(url)
+  return Promise.resolve({ ok: true, status: 'saved' })
 }
 
 const navIcons: Record<string, string> = {
@@ -140,11 +143,16 @@ function App() {
   const [toast, setToast] = useState('')
 
   const [anim] = usePref(P.anim, true)
+  const toastTimerRef = useRef<number | undefined>(undefined)
   const notify = (message: string) => {
     blip(/fail|could not|can't|error|refused/i.test(message) ? 'warn' : 'ok')
     setToast(message)
-    window.setTimeout(() => setToast(''), 2600)
+    if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 3200)
   }
+  const notifyRef = useRef(notify)
+  notifyRef.current = notify
+  useEffect(() => registerNativeToastHandler((message) => notifyRef.current(message)), [])
 
   const acceptQuest = (id: string) => {
     if (!accepted.includes(id)) {
@@ -242,6 +250,8 @@ function WeeklyReport({ notify }: { notify: (s: string) => void }) {
   return null
 }
 
+const APP_RELAUNCH_KEY = 'pcmcp-app-relaunch-notice'
+
 function UpdateNotice() {
   const L = useLive()
   const [enabled] = usePersistentState<boolean>('pcmcp-update-check', true)
@@ -249,25 +259,53 @@ function UpdateNotice() {
   const [info, setInfo] = useState<{ current: string; latest: string | null; newer: boolean; notes_url?: string | null } | null>(null)
   const [phase, setPhase] = useState<'idle' | 'working' | 'restarting' | 'failed'>('idle')
   const [why, setWhy] = useState('')
+  const [appRefreshed, setAppRefreshed] = useState(false)
+  const [relaunchBanner, setRelaunchBanner] = useState<{ version?: string; warning?: string } | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(APP_RELAUNCH_KEY)
+      return raw ? JSON.parse(raw) : null
+    } catch { return null }
+  })
   useEffect(() => {
     if (!enabled || L.status !== 'paired') return
     let on = true
     L.client.update().then(r => { if (on) setInfo(r) }).catch(() => { /* no answer means no notice, never a made-up one */ })
     return () => { on = false }
   }, [enabled, L.status])  // eslint-disable-line
+  const dismissRelaunch = () => {
+    setRelaunchBanner(null)
+    try { sessionStorage.removeItem(APP_RELAUNCH_KEY) } catch { /* ignore */ }
+  }
+  if (relaunchBanner && (!info?.newer || phase === 'idle')) {
+    return <div className="update-notice" role="status" data-app-relaunch-notice>
+      <span>{relaunchBanner.warning
+        ? <><b>PCMCP updated{relaunchBanner.version ? ` to ${relaunchBanner.version}` : ''},</b> but PCMCP.app could not be refreshed automatically: {relaunchBanner.warning} Run <code>pcmcp app</code> in Terminal to update the Mac app.</>
+        : <><b>PCMCP.app was updated{relaunchBanner.version ? ` to ${relaunchBanner.version}` : ''}.</b> Quit and reopen PCMCP.app to load the updated Mac app.</>}</span>
+      <button aria-label="Dismiss relaunch notice" onClick={dismissRelaunch}>Dismiss</button>
+    </div>
+  }
   if (!enabled || !info?.newer || !info.latest || (dismissed === info.latest && phase === 'idle')) return null
   const go = async () => {
-    setPhase('working'); setWhy('')
+    setPhase('working'); setWhy(''); setAppRefreshed(false)
     try {
       const r = await L.client.applyUpdate()
       if (!r.installed) { setPhase('failed'); setWhy(r.error || 'The update did not install.'); return }
+      if (r.app_refreshed || r.app_refresh_warning) {
+        setAppRefreshed(Boolean(r.app_refreshed))
+        try {
+          sessionStorage.setItem(APP_RELAUNCH_KEY, JSON.stringify({
+            version: r.to,
+            ...(r.app_refresh_warning ? { warning: r.app_refresh_warning } : {}),
+          }))
+        } catch { /* ignore */ }
+      }
       setPhase('restarting')
       // PCMCP restarts itself with the new version. Wait until it answers with the new version, then reload.
       for (let i = 0; i < 60; i++) { await new Promise(res => setTimeout(res, 1000)); const h = await L.client.health(); if (h?.pcmcp === r.to) { window.location.reload(); return } }
       setPhase('failed'); setWhy('The new version installed but PCMCP did not come back. Quit and reopen the PCMCP app.')
     } catch (e: any) { setPhase('failed'); setWhy(e?.message || 'The update did not install.') }
   }
-  return <div className="update-notice" role="status" data-update-notice><span><b>PCMCP {info.latest} is out.</b> You have {info.current}.{phase === 'working' ? ' Installing…' : phase === 'restarting' ? ' Installed. Restarting PCMCP…' : ''}{phase === 'failed' ? <><br /><b>Update failed:</b> {why}</> : null}</span>
+  return <div className="update-notice" role="status" data-update-notice><span><b>PCMCP {info.latest} is out.</b> You have {info.current}.{phase === 'working' ? ' Installing…' : phase === 'restarting' ? (appRefreshed ? ' Installed and updated PCMCP.app. Restarting server…' : ' Installed. Restarting PCMCP…') : ''}{phase === 'failed' ? <><br /><b>Update failed:</b> {why}</> : null}</span>
     {L.manage && phase !== 'working' && phase !== 'restarting' && <button className="primary-button" data-update-now onClick={go}>{phase === 'failed' ? 'Try again' : 'Update now'}</button>}
     <a href={info.notes_url || '#'} target="_blank" rel="noopener noreferrer">See what's new</a>
     {phase === 'idle' && <button aria-label="Dismiss update notice" onClick={() => setDismissed(info.latest!)}>Dismiss</button>}</div>
@@ -563,7 +601,7 @@ function ProTerritoryDetail({ id, range, onBack, notify, openModal }: { id: Terr
   const live = useLive(), lm = live.metricsFor(id), isLive = !!live.connectionFor(id), connectable = !!LIVE_MAP[id]
   const [expanded,setExpanded]=useState<string|null>(null),[hidden,setHidden]=useState<string[]>([]),[reversed,setReversed]=useState(false)
   const widgets=[<ChartWidget key="detail" id="detail" title={`${t.proName} performance`} meta={`Stored history · ${range}`} expanded={expanded==='detail'} onMove={()=>setReversed(!reversed)} onExpand={()=>setExpanded(expanded==='detail'?null:'detail')} onRemove={()=>setHidden([...hidden,'detail'])}>{isLive?<LiveHistory territory={id} range={range}/>:<EmptyState text={connectable?`Connect ${t.proName} to fill this chart.`:(NO_CONNECTOR_NOTE[id]||'No real connector exists yet.')} cta={connectable}/>}</ChartWidget>,<ChartWidget key="signals" id="signals" title="Detected signals" meta="From your watch rules" expanded={expanded==='signals'} onMove={()=>setReversed(!reversed)} onExpand={()=>setExpanded(expanded==='signals'?null:'signals')} onRemove={()=>setHidden([...hidden,'signals'])}><EmptyState title="No signals yet" text="A signal appears here when a watch rule fires on this source." cta={false}/></ChartWidget>]
-  return <div className="dashboard-page territory-analytics" style={{'--accent':t.accent} as React.CSSProperties}><button className="back-link" onClick={onBack}>← All analytics</button><div className="page-heading"><div><span style={{display:'flex',gap:8,alignItems:'center'}}><StatusPill kind={isLive?pillFor(live.connectionFor(id)):connectable?'notconnected':'noconnector'} /> {t.proName.toUpperCase()}</span><h1>{t.proName}</h1><p>{isLive?'Tiles marked LIVE are real readings from your own PCMCP (LAST KNOWN means the latest read failed).':connectable?`Connect ${t.proName} below to see real readings here.`:(NO_CONNECTOR_NOTE[id]||'No real connector exists yet.')+' This page stays empty until one exists.'}</p></div><div className="heading-actions"><button className="secondary-button" onClick={() => {downloadDemoFile(`${t.id}-evidence.json`,{source:t.proName,range,exported:new Date().toISOString(),live:isLive,metrics:lm||[]});notify('Evidence exported (real readings only)')}}><Icon name="eye" size={15}/> Export evidence</button><button className="primary-button" onClick={() => openModal({live:true,eyebrow:'SAFE ACTION REVIEW · YOUR PCMCP',title:`${t.proName} recommendations`,content:<EvidenceDetail source={t.proName} metric="Suggested actions" value="None" recommendation="PCMCP does not suggest actions from your data yet. Nothing is invented here, and it never changes the source service."/>})}>Review actions</button></div></div><div className="detail-metrics">{(lm||[]).map(m=>[m.label,m.value,m.stale?(m.value==='Not connected'?'NOT CONNECTED':'LAST KNOWN'):'LIVE'] as [string,string,string]).map(([label,value,tag])=><div key={label}><span>{label}</span><strong>{value}</strong><em>{tag}</em></div>)}{isLive&&!lm?.length&&<div><span>Live metrics</span><strong>None yet</strong><em>READ NOW</em></div>}{!isLive&&<div><span>Live metrics</span><strong>—</strong><em>{connectable?'CONNECT':'NO CONNECTOR'}</em></div>}<div><span>Data window</span><strong>{range}</strong><em>YOUR PICK</em></div></div>{connectable&&<div className="connection-grid"><article className="connection-card connected"><header><span>{t.proName.toUpperCase()}</span></header><LiveCardBlock territory={id} name={t.proName} openModal={openModal} notify={notify} /></article></div>}<div className={`analytics-grid ${expanded?'has-expanded':''}`}>{(reversed?[...widgets].reverse():widgets).filter(w=>!hidden.includes(String(w.key)))}</div>{hidden.length>0&&<button className="restore-widget" onClick={()=>setHidden([])}>Restore hidden analytics</button>}<ActivityFeed openModal={openModal}/></div>
+  return <div className="dashboard-page territory-analytics" style={{'--accent':t.accent} as React.CSSProperties}><button className="back-link" onClick={onBack}>← All analytics</button><div className="page-heading"><div><span style={{display:'flex',gap:8,alignItems:'center'}}><StatusPill kind={isLive?pillFor(live.connectionFor(id)):connectable?'notconnected':'noconnector'} /> {t.proName.toUpperCase()}</span><h1>{t.proName}</h1><p>{isLive?'Tiles marked LIVE are real readings from your own PCMCP (LAST KNOWN means the latest read failed).':connectable?`Connect ${t.proName} below to see real readings here.`:(NO_CONNECTOR_NOTE[id]||'No real connector exists yet.')+' This page stays empty until one exists.'}</p></div><div className="heading-actions"><button className="secondary-button" onClick={async () => {const res = await downloadDemoFile(`${t.id}-evidence.json`,{source:t.proName,range,exported:new Date().toISOString(),live:isLive,metrics:lm||[]});if(res.ok)notify('Evidence exported (real readings only)');else if(res.status!=='canceled')notify(`Could not export evidence: ${res.message||'unknown error'}`)}}><Icon name="eye" size={15}/> Export evidence</button><button className="primary-button" onClick={() => openModal({live:true,eyebrow:'SAFE ACTION REVIEW · YOUR PCMCP',title:`${t.proName} recommendations`,content:<EvidenceDetail source={t.proName} metric="Suggested actions" value="None" recommendation="PCMCP does not suggest actions from your data yet. Nothing is invented here, and it never changes the source service."/>})}>Review actions</button></div></div><div className="detail-metrics">{(lm||[]).map(m=>[m.label,m.value,m.stale?(m.value==='Not connected'?'NOT CONNECTED':'LAST KNOWN'):'LIVE'] as [string,string,string]).map(([label,value,tag])=><div key={label}><span>{label}</span><strong>{value}</strong><em>{tag}</em></div>)}{isLive&&!lm?.length&&<div><span>Live metrics</span><strong>None yet</strong><em>READ NOW</em></div>}{!isLive&&<div><span>Live metrics</span><strong>—</strong><em>{connectable?'CONNECT':'NO CONNECTOR'}</em></div>}<div><span>Data window</span><strong>{range}</strong><em>YOUR PICK</em></div></div>{connectable&&<div className="connection-grid"><article className="connection-card connected"><header><span>{t.proName.toUpperCase()}</span></header><LiveCardBlock territory={id} name={t.proName} openModal={openModal} notify={notify} /></article></div>}<div className={`analytics-grid ${expanded?'has-expanded':''}`}>{(reversed?[...widgets].reverse():widgets).filter(w=>!hidden.includes(String(w.key)))}</div>{hidden.length>0&&<button className="restore-widget" onClick={()=>setHidden([])}>Restore hidden analytics</button>}<ActivityFeed openModal={openModal}/></div>
 }
 
 function ConnectionManager({ notify, openModal }: { notify: (s: string) => void; openModal:(m:ModalState)=>void }) {
@@ -604,7 +642,7 @@ function CustomDashboards({notify}:{notify:(s:string)=>void}) {
 
 function PrivacyDashboard({ notify, openModal , showDemo}: { notify: (s: string) => void; openModal:(m:ModalState)=>void ; showDemo?: boolean}) {
   const L = useLive()
-  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / PRIVACY</span><h1>Privacy & permissions</h1><p>Your data boundaries are visible, explicit, and always under your control.</p></div><button className="secondary-button" onClick={()=>{if(L.status!=='paired'||!L.privacy){notify('Allow this page into PCMCP first. The report only contains real readings.');return}downloadDemoFile('pcmcp-privacy-report.json',{generated:new Date().toISOString(),source:'your own PCMCP, read now',privacy:L.privacy});notify('Privacy report downloaded')}}>Download privacy report</button></div><div className="privacy-hero"><Icon name="shield" size={28}/><div><strong>Your analytics stay yours</strong><p>PCMCP has no destructive permissions. Nothing is deleted, purchased, published, or modified without a separate confirmation.</p></div><span>PROTECTED</span></div><div className="privacy-grid"><PrivacyCard title="Locally collected data" detail="Readings PCMCP stored on this computer" amount={L.status==='paired'&&L.privacy?`${L.privacy.local_data?.stored_samples ?? 0} values`:'not paired'} enabled={L.status==='paired'}/><PrivacyCard title="External service data" detail="Connections that read from an online service with your own key or public data (everything except this computer, folders, CSV files and deja)" amount={L.status==='paired'?`${L.connections.filter(c=>!['local','files','csv','deja'].includes(c.type)).length} sources`:'not paired'} enabled={L.status==='paired'&&L.connections.some(c=>!['local','files','csv','deja'].includes(c.type))}/>{L.status==='paired'&&L.privacy?.reporting
+  return <div className="dashboard-page"><div className="page-heading"><div><span>SYSTEM / PRIVACY</span><h1>Privacy & permissions</h1><p>Your data boundaries are visible, explicit, and always under your control.</p></div><button className="secondary-button" onClick={async ()=>{if(L.status!=='paired'||!L.privacy){notify('Allow this page into PCMCP first. The report only contains real readings.');return}const res=await downloadDemoFile('pcmcp-privacy-report.json',{generated:new Date().toISOString(),source:'your own PCMCP, read now',privacy:L.privacy});if(res.ok)notify('Privacy report downloaded');else if(res.status!=='canceled')notify(`Could not save privacy report: ${res.message||'unknown error'}`)}}>Download privacy report</button></div><div className="privacy-hero"><Icon name="shield" size={28}/><div><strong>Your analytics stay yours</strong><p>PCMCP has no destructive permissions. Nothing is deleted, purchased, published, or modified without a separate confirmation.</p></div><span>PROTECTED</span></div><div className="privacy-grid"><PrivacyCard title="Locally collected data" detail="Readings PCMCP stored on this computer" amount={L.status==='paired'&&L.privacy?`${L.privacy.local_data?.stored_samples ?? 0} values`:'not paired'} enabled={L.status==='paired'}/><PrivacyCard title="External service data" detail="Connections that read from an online service with your own key or public data (everything except this computer, folders, CSV files and deja)" amount={L.status==='paired'?`${L.connections.filter(c=>!['local','files','csv','deja'].includes(c.type)).length} sources`:'not paired'} enabled={L.status==='paired'&&L.connections.some(c=>!['local','files','csv','deja'].includes(c.type))}/>{L.status==='paired'&&L.privacy?.reporting
   ?<PrivacyCard title="PCMCP usage reporting" detail={L.privacy.reporting.env_off?'Forced off on this computer':L.privacy.reporting.destination_configured?'One small report per day of use (fields listed below). Pseudonymous, not anonymous.':'No reporting destination in this build, so nothing is sent. Fields listed below.'} amount={L.privacy.reporting.active?((L.privacy.reporting.choice==null?'On by default':'On')+(L.privacy.reporting.destination_configured?'':' · nothing sent yet')):L.privacy.reporting.choice==='off'?'Off':'On by default'} enabled={!!L.privacy.reporting.active} setEnabled={L.manage&&!L.privacy.reporting.env_off?(v)=>{L.setReporting(v?'on':'off').then(()=>notify(v?'Usage reporting on':'Usage reporting off')).catch((e:any)=>notify('Could not change it: '+(e?.message||'refused')))}:undefined}/>
   :<PrivacyCard title="PCMCP usage reporting" detail="Connect this page to PCMCP to see whether usage reporting is on and to switch it." amount="not connected" enabled={false}/>}<PrivacyCard title="Shared with developers" detail={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'One small usage report per day (fields listed below). Never your analytics content or account IDs':'No analytics content or account identifiers'} amount={L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured?'Usage report only':'Nothing'} enabled={!!(L.privacy?.reporting?.active&&L.privacy.reporting.destination_configured)}/></div><LivePrivacy /><section className="permission-table"><header><div><span>ACTIVE PERMISSIONS</span><h3>Source-level access</h3></div><small>From your own PCMCP</small></header>{L.status==='paired'&&L.connections.length>0?L.connections.map(c=><div key={c.id}><span className="service-glyph">{String(c.label||c.type).charAt(0).toUpperCase()}</span><b>{c.label||c.type}</b><em>Read-only connector</em><small>{c.enabled?'Reading':'Paused'}</small><button onClick={()=>openModal({live:true,eyebrow:'PERMISSION REVIEW · YOUR PCMCP',title:`${c.label||c.type} access`,content:<EvidenceDetail source={`${c.label||c.type} (${c.type})`} metric="Metrics selected" value={String(c.metrics.length)} recommendation={`This connection only reads. Last read: ${ago(c.last_collected)}. Disconnect it any time from Add Connection.`}/>})}>Review</button></div>):<div className="permission-empty"><b>No connections yet</b><small>Add a connection to see its access here.</small></div>}</section></div>
 }

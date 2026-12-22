@@ -18,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var launch: Launch!
     var reusedPid: Int32 = 0   // an app-started PCMCP left running by a crash/force-quit, adopted on relaunch
     var token = ""
+    var showingRecovery = false
+    var recoveryNonce = ""
     let background = CommandLine.arguments.contains("--background")
     let serverQueue = DispatchQueue(label: "io.pcmcp.app.server")
     let stateLock = NSLock()
@@ -39,7 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setupMenuBar()
         setupWindow()
         if !background { showWindow() } else { NSApp.setActivationPolicy(.accessory) }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         requestServerStart(resetRestartBudget: true, forceRestart: false)
     }
 
@@ -270,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func setupWindow() {
         let cfg = WKWebViewConfiguration()
         cfg.userContentController.add(self, name: "pcmcp")
+        cfg.userContentController.add(self, name: "pcmcpRecovery")
         cfg.applicationNameForUserAgent = "PCMCPApp/\(launch.version)"
         web = WKWebView(frame: .zero, configuration: cfg)
         web.uiDelegate = self; web.navigationDelegate = self
@@ -283,6 +285,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func load(token: String) {
+        showingRecovery = false
+        recoveryNonce = ""
         let u = URL(string: "http://127.0.0.1:\(launch.port)/#pcmcp-session=\(token)&manage=1")!
         web.load(URLRequest(url: u))
     }
@@ -363,17 +367,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
     // The browser gets the plain address and pairs with the normal Allow button: the app's own token never leaves the app.
     @objc func openBrowser() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(launch.port)/")!) }
-    @objc func showLog() { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/PCMCP/server.log")) }
+    var serverLogURL: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/PCMCP/server.log") }
+    @objc func showLog() { NSWorkspace.shared.open(serverLogURL) }
     @objc func quit() { NSApp.terminate(nil) }
     /// A PNG of what the dashboard window shows right now, saved to the Desktop (handy for sharing or reporting a problem).
     @objc func savePicture() {
-        web.takeSnapshot(with: nil) { img, _ in
-            guard let img = img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else { return }
+        web.takeSnapshot(with: nil) { img, err in
+            if let err = err {
+                self.showNativeToast("Could not capture a picture of the dashboard: \(err.localizedDescription)", isError: true)
+                return
+            }
+            guard let img = img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else {
+                self.showNativeToast("Could not encode the dashboard picture as PNG.", isError: true)
+                return
+            }
             let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
             let u = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/PCMCP Dashboard \(f.string(from: Date())).png")
-            let n = UNMutableNotificationContent(); n.title = "PCMCP"
-            do { try png.write(to: u); n.body = "Picture saved to your Desktop" } catch { n.body = "Could not save the picture: \(error.localizedDescription)" }
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
+            do {
+                try png.write(to: u)
+                self.showNativeToast("Picture saved to your Desktop", isError: false)
+            } catch {
+                self.showNativeToast("Could not save the picture: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func showNativeToast(_ message: String, isError: Bool) {
+        DispatchQueue.main.async {
+            if let win = self.window, win.isVisible, !self.showingRecovery, let web = self.web {
+                let script = "typeof window.__pcmcpToast === 'function' ? (window.__pcmcpToast(\(self.js(message)), \(isError ? "true" : "false")), true) : false"
+                web.evaluateJavaScript(script) { result, error in
+                    if error != nil || (result as? Bool) != true {
+                        self.showAlert(message, isError: isError)
+                    }
+                }
+            } else {
+                self.showAlert(message, isError: isError)
+            }
+        }
+    }
+
+    func showAlert(_ message: String, isError: Bool) {
+        DispatchQueue.main.async {
+            let a = NSAlert()
+            a.messageText = isError ? "PCMCP Error" : "PCMCP"
+            a.informativeText = message
+            a.alertStyle = isError ? .warning : .informational
+            a.runModal()
         }
     }
 
@@ -387,31 +427,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     // MARK: page bridge (folder/file picker, save, notifications, open)
+    func sendBridgeResult(id: String, ok: Bool, status: String, message: String? = nil, path: String? = nil) {
+        let cleanId = id.filter { $0.isLetter || $0.isNumber }
+        guard !cleanId.isEmpty else { return }
+        var payload: [String: Any] = ["ok": ok, "status": status]
+        if let message = message { payload["message"] = message }
+        if let path = path { payload["path"] = path }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async {
+            self.web?.evaluateJavaScript("window.__pcmcpResult && window.__pcmcpResult(\(self.js(cleanId)), \(json))")
+        }
+    }
+
     func userContentController(_ c: WKUserContentController, didReceive msg: WKScriptMessage) {
+        if msg.name == "pcmcpRecovery" {
+            guard msg.webView === self.web, showingRecovery, msg.frameInfo.isMainFrame,
+                  let b = msg.body as? [String: Any],
+                  let nonce = b["nonce"] as? String, !recoveryNonce.isEmpty, nonce == recoveryNonce,
+                  let action = b["action"] as? String else { return }
+            switch action {
+            case "restart": reload()
+            case "showLog": showLog()
+            default: break
+            }
+            return
+        }
         // Only our own main dashboard webView (main frame, http://127.0.0.1:<port>) may use the bridge.
         let o = msg.frameInfo.securityOrigin
         guard msg.webView === self.web,
               msg.frameInfo.isMainFrame, o.protocol == "http", o.host == "127.0.0.1", o.port == launch.port,
               let b = msg.body as? [String: Any], let cmd = b["cmd"] as? String else { return }
+        let reqId = (b["id"] as? String) ?? ""
         switch cmd {
         case "pickFolder", "pickFile":
             let panel = NSOpenPanel(); panel.canChooseDirectories = cmd == "pickFolder"; panel.canChooseFiles = cmd == "pickFile"; panel.allowsMultipleSelection = false
             if cmd == "pickFile" { panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText] }
             panel.beginSheetModal(for: window) { r in
                 let path = r == .OK ? (panel.url?.path ?? "") : ""
-                let id = (b["id"] as? String ?? "").filter { $0.isLetter || $0.isNumber }
+                let id = reqId.filter { $0.isLetter || $0.isNumber }
                 self.web.evaluateJavaScript("window.__pcmcpPicked && window.__pcmcpPicked(\(self.js(id)), \(self.js(path)))")
             }
         case "save":
             let panel = NSSavePanel(); panel.nameFieldStringValue = (b["name"] as? String) ?? "pcmcp.txt"
-            panel.beginSheetModal(for: window) { r in if r == .OK, let u = panel.url { try? ((b["data"] as? String) ?? "").write(to: u, atomically: true, encoding: .utf8) } }
+            panel.beginSheetModal(for: window) { r in
+                guard r == .OK else {
+                    self.sendBridgeResult(id: reqId, ok: false, status: "canceled")
+                    return
+                }
+                guard let u = panel.url else {
+                    self.sendBridgeResult(id: reqId, ok: false, status: "error", message: "No destination file was selected.")
+                    return
+                }
+                do {
+                    try ((b["data"] as? String) ?? "").write(to: u, atomically: true, encoding: .utf8)
+                    self.sendBridgeResult(id: reqId, ok: true, status: "saved", path: u.path)
+                } catch {
+                    self.sendBridgeResult(id: reqId, ok: false, status: "error", message: error.localizedDescription)
+                }
+            }
         case "openHTML":
+            guard let h = b["html"] as? String, !h.isEmpty else {
+                sendBridgeResult(id: reqId, ok: false, status: "error", message: "Report HTML was empty.")
+                return
+            }
+            if h.lowercased().contains("<script") {
+                sendBridgeResult(id: reqId, ok: false, status: "error", message: "Report HTML was blocked because it contains a script tag.")
+                return
+            }
+            if h.count >= 200_000 {
+                sendBridgeResult(id: reqId, ok: false, status: "error", message: "Report is too large to open for printing (\(h.count) characters; limit is 200,000). Use Download HTML instead.")
+                return
+            }
             // private folder only this user can read, random name; the page is the report the dashboard built (values escaped)
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcmcp-" + UUID().uuidString)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let u = dir.appendingPathComponent("PCMCP report.html")
-            if let h = b["html"] as? String, h.count < 200_000, !h.lowercased().contains("<script") {
-                try? h.write(to: u, atomically: true, encoding: .utf8); NSWorkspace.shared.open(u)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                try h.write(to: u, atomically: true, encoding: .utf8)
+                if NSWorkspace.shared.open(u) {
+                    sendBridgeResult(id: reqId, ok: true, status: "opened", path: u.path)
+                } else {
+                    sendBridgeResult(id: reqId, ok: false, status: "error", message: "Could not open the report in your default browser.")
+                }
+            } catch {
+                sendBridgeResult(id: reqId, ok: false, status: "error", message: error.localizedDescription)
+            }
+        case "requestNotifications":
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+                if let error = error {
+                    self.sendBridgeResult(id: reqId, ok: false, status: "error", message: error.localizedDescription)
+                } else if granted {
+                    self.sendBridgeResult(id: reqId, ok: true, status: "granted")
+                } else {
+                    self.sendBridgeResult(id: reqId, ok: false, status: "denied", message: "Notifications are turned off for PCMCP in macOS System Settings.")
+                }
             }
         case "notify":
             let n = UNMutableNotificationContent(); n.title = (b["title"] as? String) ?? "PCMCP"; n.body = (b["body"] as? String) ?? ""
@@ -469,6 +579,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 self.token = ""
                 self.reusedPid = 0
                 self.scheduleAutoRecovery(reason: "Could not reach PCMCP (\(error.localizedDescription)).")
+            } else {
+                DispatchQueue.main.async {
+                    self.showRecovery(detail: error.localizedDescription)
+                }
             }
         }
     }
@@ -478,17 +592,150 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if a.targetFrame?.isMainFrame ?? true { handOff(u); return h(.cancel) }
         h(.cancel)
     }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        guard w === self.web else { return }
+        if let u = w.url, isOurs(u) {
+            showingRecovery = false
+            recoveryNonce = ""
+        }
+    }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError error: Error) {
+        guard w === self.web else { return }
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        showRecovery(detail: error.localizedDescription)
+    }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        guard w === self.web else { return }
+        showRecovery(detail: "The dashboard web view stopped unexpectedly.")
+    }
     func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler: @escaping () -> Void) {
         let a = NSAlert(); a.messageText = m; a.runModal(); completionHandler()
     }
 
     // MARK: errors
+    func escapeHTML(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+         .replacingOccurrences(of: "<", with: "&lt;")
+         .replacingOccurrences(of: ">", with: "&gt;")
+         .replacingOccurrences(of: "\"", with: "&quot;")
+         .replacingOccurrences(of: "'", with: "&#39;")
+    }
+    func readServerLogTail() -> String {
+        guard let text = try? String(contentsOf: serverLogURL, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "No server log entries recorded yet."
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.suffix(20).joined(separator: "\n")
+    }
+    func recoveryHTML(title: String, subtitle: String, detail: String, logText: String, nonce: String) -> String {
+        let escTitle = escapeHTML(title)
+        let escSub = escapeHTML(subtitle)
+        let escDetail = escapeHTML(detail)
+        let escLog = escapeHTML(logText)
+        let jsNonce = js(nonce)
+        return """
+        <!DOCTYPE html>
+        <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+        <title>PCMCP — Server Recovery</title>
+        <style>
+        *{box-sizing:border-box}
+        html,body{margin:0;padding:0;min-height:100vh;background:#111316;color:#e2e2e6;font-family:-apple-system,BlinkMacSystemFont,"Inter","SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+        body{display:flex;align-items:center;justify-content:center;padding:24px}
+        .wrap{width:100%;max-width:480px;display:flex;flex-direction:column;align-items:center}
+        .card{width:100%;background:#1a1c1f;border:1px solid #424936;border-radius:12px;padding:24px;display:flex;flex-direction:column;gap:20px}
+        .head{display:flex;flex-direction:column;gap:12px}
+        .icon{width:40px;height:40px;border-radius:8px;background:rgba(147,0,10,0.25);border:1px solid #424936;display:flex;align-items:center;justify-content:center;color:#ffb4ab}
+        h1{margin:0;font-size:20px;line-height:26px;letter-spacing:-0.015em;font-weight:600;color:#e2e2e6}
+        .sub{margin:6px 0 0;font-size:13px;line-height:19px;color:#c2cab0}
+        .errbox{background:#0c0e11;border:1px solid #424936;border-radius:8px;padding:16px}
+        .errbox pre{margin:0;font-family:ui-monospace,"SF Mono","JetBrains Mono",Menlo,monospace;font-size:12px;line-height:18px;color:#ffb4ab;white-space:pre-wrap;word-break:break-word}
+        .actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-top:4px}
+        button{font-family:inherit;font-size:13px;line-height:18px;font-weight:500;border-radius:8px;padding:10px 16px;cursor:pointer;transition:background-color 150ms ease,opacity 150ms ease}
+        button:disabled{opacity:0.65;cursor:default}
+        .primary{display:inline-flex;align-items:center;justify-content:center;gap:10px;background:#a3e635;color:#121f00;border:1px solid transparent}
+        .primary:hover:not(:disabled){background:#b2f746}
+        .primary:focus-visible{outline:2px solid #ccff80;outline-offset:2px}
+        .primary kbd{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;line-height:16px;background:rgba(18,31,0,0.15);color:#121f00;padding:2px 6px;border-radius:4px}
+        .secondary{display:inline-flex;align-items:center;justify-content:center;background:#1e2023;border:1px solid #424936;color:#e2e2e6}
+        .secondary:hover{background:#282a2d}
+        .secondary:focus-visible{outline:2px solid #8c947c;outline-offset:2px}
+        .drawer{border-top:1px solid #424936;padding-top:16px}
+        .drawer[hidden]{display:none}
+        .drawer-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+        .drawer-path{font-size:11px;line-height:14px;letter-spacing:0.02em;font-weight:500;color:#c2cab0}
+        .link-btn{background:transparent;border:none;padding:2px 6px;font-size:11px;color:#ccff80;border-radius:4px}
+        .link-btn:hover{background:rgba(204,255,128,0.12)}
+        .logbox{background:#0c0e11;border:1px solid #424936;border-radius:8px;padding:12px;max-height:180px;overflow:auto}
+        .logbox pre{margin:0;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;line-height:16px;color:#c2cab0;white-space:pre-wrap;word-break:break-word}
+        .foot{margin:16px 0 0;font-size:12px;line-height:16px;color:#c2cab0;text-align:center}
+        </style></head>
+        <body><main class="wrap"><section class="card" role="alert">
+        <div class="head">
+        <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
+        <div><h1>\(escTitle)</h1><p class="sub">\(escSub)</p></div>
+        </div>
+        <div class="errbox"><pre>\(escDetail)</pre></div>
+        <div class="actions">
+        <button class="primary" id="restartBtn" type="button"><span id="restartBtnLabel">Restart Server and Retry</span><kbd>⌘R</kbd></button>
+        <button class="secondary" id="logBtn" type="button" aria-expanded="false" aria-controls="logDrawer">Show Server Log</button>
+        </div>
+        <div class="drawer" id="logDrawer" hidden>
+        <div class="drawer-head"><span class="drawer-path">~/Library/Logs/PCMCP/server.log</span><button class="link-btn" id="openLogBtn" type="button">Open log file</button></div>
+        <div class="logbox"><pre>\(escLog)</pre></div>
+        </div>
+        </section><p class="foot">Your local data is safe on this computer.</p></main>
+        <script>
+        (function(){
+          var nonce = \(jsNonce);
+          var restartBtn = document.getElementById('restartBtn');
+          var restartLabel = document.getElementById('restartBtnLabel');
+          var logBtn = document.getElementById('logBtn');
+          var logDrawer = document.getElementById('logDrawer');
+          var openLogBtn = document.getElementById('openLogBtn');
+          function post(action){
+            var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pcmcpRecovery;
+            if (h) h.postMessage({ action: action, nonce: nonce });
+          }
+          function triggerRestart(){
+            if (restartBtn.disabled) return;
+            restartBtn.disabled = true;
+            restartLabel.textContent = 'Restarting Server…';
+            post('restart');
+          }
+          restartBtn.addEventListener('click', triggerRestart);
+          logBtn.addEventListener('click', function(){
+            var opening = logDrawer.hasAttribute('hidden');
+            if (opening) { logDrawer.removeAttribute('hidden'); } else { logDrawer.setAttribute('hidden', ''); }
+            logBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+            logBtn.textContent = opening ? 'Hide Server Log' : 'Show Server Log';
+          });
+          openLogBtn.addEventListener('click', function(){ post('showLog'); });
+          document.addEventListener('keydown', function(e){
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') { e.preventDefault(); triggerRestart(); }
+          });
+        })();
+        </script></body></html>
+        """
+    }
+    func showRecovery(title: String = "PCMCP could not reach your local server", subtitle: String? = nil, detail: String, forceShowWindow: Bool = false) {
+        if window == nil { setupWindow() }
+        let port = launch?.port ?? 8765
+        let sub = subtitle ?? "The local PCMCP server stopped or is not responding on port \(port). Restart it to reconnect your dashboard."
+        let nonce = UUID().uuidString
+        showingRecovery = true
+        recoveryNonce = nonce
+        let html = recoveryHTML(title: title, subtitle: sub, detail: detail, logText: readServerLogTail(), nonce: nonce)
+        web?.loadHTMLString(html, baseURL: nil)
+        if forceShowWindow || !background { showWindow() }
+    }
     func fatalOnMain(_ s: String) { DispatchQueue.main.async { self.fatal(s) } }
     func fatal(_ s: String) {
-        if window == nil { setupWindow() }
-        let esc = s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-        web?.loadHTMLString("<body style='background:#070908;color:#e8e8e8;font:14px -apple-system;padding:40px'><h2>PCMCP could not open</h2><pre style='white-space:pre-wrap;color:#ffb3ad'>\(esc)</pre><p>Use the PCMCP menu-bar icon → Show Server Log for details, or press ⌘R to try again.</p></body>", baseURL: nil)
-        showWindow()
+        showRecovery(
+            title: "PCMCP could not open",
+            subtitle: "The local PCMCP server could not be started on port \(launch?.port ?? 8765). Check the server log or try restarting.",
+            detail: s,
+            forceShowWindow: true
+        )
     }
 }
 

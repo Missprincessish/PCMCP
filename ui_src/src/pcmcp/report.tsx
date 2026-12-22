@@ -1,6 +1,8 @@
 // Generate report (1.5.0): the report is shown right here in the page. Downloading it is optional.
 import { useState } from 'react'
 import { useLive, metricLabel, formatValue, ago } from './live'
+import { callNativeBridge, hasNativeBridge } from './bridge'
+import type { BridgeResult } from './bridge'
 
 type Row = { metric: string; value: string; read: string }
 type Src = { label: string; type: string; status: string; last: string; rows: Row[] }
@@ -48,10 +50,10 @@ export function reportHtml(r: Report) {
   return `<!doctype html><meta charset=utf-8><title>${esc(r.title)}</title><style>body{font:14px system-ui;max-width:900px;margin:30px auto;padding:0 20px;color:#111}h1{margin:0}h2{margin-top:28px;border-bottom:2px solid #111}h3 small{font-weight:400;color:#555;font-size:12px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:5px 8px;text-align:left}.e{color:#666}</style><h1>${esc(r.title)}</h1><p>Range: ${esc(r.range)} · Generated ${esc(r.generated)} · Real readings from PCMCP on this computer only.</p>${body}`
 }
 
-function save(name: string, data: string, type: string) {
-  const w = (window as any).webkit?.messageHandlers?.pcmcp
-  if (w) { w.postMessage({ cmd: 'save', name, data }); return }         // PCMCP app: native Save dialog
+function save(name: string, data: string, type: string): Promise<BridgeResult> {
+  if (hasNativeBridge()) return callNativeBridge('save', { name, data })         // PCMCP app: native Save dialog
   const url = URL.createObjectURL(new Blob([data], { type })); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return Promise.resolve({ ok: true, status: 'saved' })
 }
 
 export function ReportBuilder({ range, notify }: { range: string; notify: (s: string) => void }) {
@@ -65,11 +67,35 @@ export function ReportBuilder({ range, notify }: { range: string; notify: (s: st
     if (L.status !== 'paired') { notify('PCMCP is not connected to this page yet, so there is nothing real to report.'); return }
     await L.refresh(); setShown(true)
   }
+  const downloadHtml = async () => {
+    if (!report) return
+    const res = await save('pcmcp-report.html', reportHtml(report), 'text/html')
+    if (res.ok) notify('Report saved as a web page')
+    else if (res.status !== 'canceled') notify(`Could not save report: ${res.message || 'unknown error'}`)
+  }
+  const downloadJson = async () => {
+    if (!report) return
+    const res = await save('pcmcp-report.json', JSON.stringify(report, null, 2), 'application/json')
+    if (res.ok) notify('Report saved as JSON')
+    else if (res.status !== 'canceled') notify(`Could not save report: ${res.message || 'unknown error'}`)
+  }
+  const printReport = async () => {
+    if (!report) return
+    if (hasNativeBridge()) {
+      const res = await callNativeBridge('openHTML', { html: reportHtml(report) })
+      if (res.ok) notify('Opened in your browser: use File > Print there')
+      else if (res.status !== 'canceled') notify(`Could not open report to print: ${res.message || 'unknown error'}`)
+      return
+    }
+    const w = window.open('', '_blank')
+    if (w) { w.document.write(reportHtml(report)); w.document.close(); w.print() }
+    else notify('Allow pop-ups to print')
+  }
   if (report) return <div className="report-view" data-report-view>
     <div className="report-actions"><button className="secondary-button" onClick={() => setShown(false)}>← Change sections</button>
-      <button className="secondary-button" onClick={() => { save('pcmcp-report.html', reportHtml(report), 'text/html'); notify('Report saved as a web page') }}>Download HTML</button>
-      <button className="secondary-button" onClick={() => { save('pcmcp-report.json', JSON.stringify(report, null, 2), 'application/json'); notify('Report saved as JSON') }}>Download JSON</button>
-      <button className="secondary-button" onClick={() => { const app = (window as any).webkit?.messageHandlers?.pcmcp; if (app) { app.postMessage({ cmd: 'openHTML', html: reportHtml(report) }); notify('Opened in your browser: use File > Print there'); return } const w = window.open('', '_blank'); if (w) { w.document.write(reportHtml(report)); w.document.close(); w.print() } else notify('Allow pop-ups to print') }}>Print</button></div>
+      <button className="secondary-button" onClick={downloadHtml}>Download HTML</button>
+      <button className="secondary-button" onClick={downloadJson}>Download JSON</button>
+      <button className="secondary-button" onClick={printReport}>Print</button></div>
     <p className="real-note">Generated {new Date(report.generated).toLocaleString()} · {report.range} · real readings only; empty sections say why.</p>
     {report.sections.map(s => <section key={s.id} className="report-section" data-report-section={s.id}><h3>{s.title}</h3>
       {s.empty ? <p className="real-note">{s.empty}. Nothing is filled in.</p> : s.sources.map((src, i) => <div key={i} className="report-source">
