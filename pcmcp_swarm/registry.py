@@ -95,6 +95,25 @@ def save(path, reg: dict) -> None:
     atomic_write_json(path, reg)
 
 
+def bootstrap(cfg: dict, paths: dict) -> dict:
+    """Ensure data directories and default registry exist.
+
+    Idempotent: if registry.json already exists, it is loaded and left untouched.
+    Never writes to stdout, never writes config.json, and never generates secrets.
+    """
+    for k in ("plans", "journal", "health", "quarantine", "screenshots"):
+        paths[k].mkdir(parents=True, exist_ok=True)
+    if paths["registry"].exists():
+        reg = load(paths["registry"])
+        if not paths["registry_key"].exists():
+            paths["registry_key"].write_text(render_key(reg), encoding="utf-8")
+        return reg
+    reg = build(cfg["fleet"])
+    save(paths["registry"], reg)
+    paths["registry_key"].write_text(render_key(reg), encoding="utf-8")
+    return reg
+
+
 def check_order(reg: dict, bot: str, action: str) -> str | None:
     """SAFETY: refuse any order whose action is outside the bot's letter. Returns an error or None."""
     letter = letter_of(bot)
