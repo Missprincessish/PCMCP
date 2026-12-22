@@ -90,7 +90,7 @@ class T(unittest.TestCase):
         seen = []
         def bad(ev, rid, att): seen.append((ev["uuid"], rid, att, ev["properties"]["command_counts"])); return "retry"
         self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1000), "failed")
-        self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1100), "waiting")
+        self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1010), "waiting")   # inside the first 15 s backoff
         R.record(self.paths, "status", True, day="2026-11-30")                      # next day's use while day 1 is pending
         self.assertEqual(R.send_if_due(self.paths, "1", transport=bad, now=1700), "failed")
         self.assertEqual(seen[0][:2], seen[1][:2]); self.assertEqual((seen[0][2], seen[1][2]), (1, 2))
