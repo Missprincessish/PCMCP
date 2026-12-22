@@ -55,3 +55,19 @@ If `ui_src/dist/` was already built (for example via `pnpm build`), you can chec
 ```bash
 python3 scripts/install_ui.py --check --no-build
 ```
+
+## Accessibility Contrast Audit
+
+The WCAG 2.2 Level AA color-contrast gate (`../scripts/a11y_contrast_check.mjs`) uses the `playwright` and `axe-core` `devDependencies` locked in `pnpm-lock.yaml`.
+
+1. Install the Chromium browser binary (one-time per Playwright version):
+
+```sh
+pnpm exec playwright install chromium
+```
+
+2. Build the dashboard and run the contrast audit across all 8 views:
+
+```sh
+pnpm build && pnpm test:a11y-contrast
+```
