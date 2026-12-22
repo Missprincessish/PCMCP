@@ -86,7 +86,11 @@ jobs:
       - name: Build package
         run: |
           python3 -m pip install --upgrade build
-          python3 -m build
+          python3 -m build --sdist --wheel   # both from the source tree, so the wheel keeps the Mac app
+      - name: Mac app only in the Mac download
+        run: |
+          python3 scripts/split_wheels.py dist
+          ls -la dist
       - name: Generate distribution checksums
         run: |
           mkdir -p "${{ runner.temp }}/release-checksums"
