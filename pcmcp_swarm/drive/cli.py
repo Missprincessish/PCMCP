@@ -1,4 +1,4 @@
-"""`python3 -m pcmcp_swarm drive <command>` - the control interface Instinct drives (see CONTROL.md).
+"""`python3 -m pcmcp_swarm drive <command>` - the control interface for the Drive swarm (see CONTROL.md).
 
 Every command is recorded (command_id, --issued-by, argv, parent process chain) in the run folder's
 commands.jsonl BEFORE it does anything, and every receipt it causes carries that command_id.
@@ -6,6 +6,7 @@ commands.jsonl BEFORE it does anything, and every receipt it causes carries that
 from __future__ import annotations
 
 import getpass
+import importlib.resources
 import json
 import os
 import shutil
@@ -31,9 +32,10 @@ def _setup(args, mode, need_run=True, new_run=False, extra=None):
 
 
 def _fmap(d):
-    fm = read_json(Path(d["folder_map"]).expanduser())
+    p = Path(d["folder_map"]).expanduser()
+    fm = read_json(p)
     if not fm:
-        raise FileNotFoundError(f"folder map missing: {d['folder_map']}")
+        sys.exit(f"folder map missing: {p}\nRun `pcmcp drive init` to create default Drive config files.")
     return fm
 
 
@@ -71,6 +73,24 @@ def _print_validation(v):
 
 
 # ------------------------------------------------------------------ commands
+
+def cmd_init(args):
+    cfg = config_mod.load(args.config)
+    d = drive_cfg(cfg)
+    targets = [
+        ("folder-map.json", Path(d["folder_map"]).expanduser()),
+        ("text-tasks.json", Path(d["tasks_file"]).expanduser()),
+    ]
+    defaults_dir = importlib.resources.files("pcmcp_swarm.drive").joinpath("defaults")
+    for resource_name, dst in targets:
+        if dst.exists() and not args.force:
+            print(f"skipped (already exists): {dst}  (pass --force to overwrite)")
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        payload = defaults_dir.joinpath(resource_name).read_bytes()
+        dst.write_bytes(payload)
+        print(f"created: {dst}")
+
 
 def cmd_auth(args):
     cfg = config_mod.load(args.config)
@@ -136,11 +156,12 @@ def cmd_inventory(args):
 
 def cmd_plan(args):
     if args.action == "folders":
+        cfg_pre = config_mod.load(args.config)
+        fm = _fmap(drive_cfg(cfg_pre))
         cfg, d, run_dir, cmd = _setup(args, "plan_folders", extra={"names": args.name})
         inv = _inv(run_dir)
         if not args.name:
             sys.exit("give at least one --name (a folder path such as PCMCP_TEST)")
-        fm = _fmap(d)
         mp = {planfile.norm(f["path"]) for f in fm["folders"]}
         names = [planfile.norm(n) for n in args.name]
         plan = {"schema": "pcmcp.drive_plan", "schema_version": 1, "mode": "folders_only", "author": cmd["issued_by"],
@@ -156,13 +177,13 @@ def cmd_plan(args):
         out.write_text(json.dumps(plan, indent=2), encoding="utf-8")
         runs.event(run_dir, "folders_plan_written", command_id=cmd["command_id"], plan_hash=h, folders=names)
         print(f"folders-only plan written: {out}\nplan hash: {h}\nIt creates {names} and moves nothing.")
-        print(f"Next: drive dryrun --plan '{out}'  ->  Angie: drive approve {h[:8]} --plan '{out}'  ->  "
-              f"drive run --plan '{out}'  (or Instinct texts: PCMCP-<code> run {h[:8]})")
+        print(f"Next: drive dryrun --plan '{out}'  ->  owner: drive approve {h[:8]} --plan '{out}'  ->  "
+              f"drive run --plan '{out}'  (or text: PCMCP-<code> run {h[:8]})")
         return
     if args.action == "template":
         cfg, d, run_dir, cmd = _setup(args, "plan_template")
         inv = _inv(run_dir)
-        t = {"schema": "pcmcp.drive_plan", "schema_version": 1, "author": "Instinct", "written_at": now_iso(),
+        t = {"schema": "pcmcp.drive_plan", "schema_version": 1, "author": "agent", "written_at": now_iso(),
              "inventory_hash": inv["inventory_hash"], "scope_root_id": inv["scope_root_id"],
              "new_folders_declared": [], "create_folders": [], "placements": {"Review": []}, "archives": {},
              "copies": {}, "stay": [], "tags": {}, "notes": {}}
@@ -190,7 +211,7 @@ def cmd_owner_setup(args):
 
 
 def cmd_approve(args):
-    """SAFETY: an approval is a signature made with Angie's passphrase-protected owner key.
+    """SAFETY: an approval is a signature made with the owner's passphrase-protected key.
     No flag, label or log line can stand in for it; `run` verifies the signature itself."""
     cfg, d, run_dir, cmd = _setup(args, "approve", extra={"plan_file": args.plan})
     if not sys.stdin.isatty():
@@ -212,14 +233,14 @@ def cmd_approve(args):
 
 
 def _write_skipped(run_dir, h, skipped):
-    """For Angie: the 3D assets attached to Synomize that the plan tried to move out; they stay put."""
+    """For the owner: moves the plan asked for that a skip rule kept in place."""
     if not skipped:
         return None
-    f = run_dir / f"skipped-kept-in-synomize-{h[:12]}.txt"
-    f.write_text("These files stay where they are (3D assets attached to Synomize never leave Synomize).\n"
+    f = run_dir / f"skipped-by-rule-{h[:12]}.txt"
+    f.write_text("These files stay where they are (protected by a never-move skip rule).\n"
                  "The plan asked to move them; those moves are skipped.\n\n"
-                 + "\n".join(f"{x['path']}\t{x['file_id']}" for x in skipped) + "\n", encoding="utf-8")
-    print(f"{len(skipped)} move(s) skipped to keep Synomize 3D assets in Synomize; list: {f}")
+                 + "\n".join(f"{x['path']}\t{x['file_id']}\t{x.get('rule', '')}" for x in skipped) + "\n", encoding="utf-8")
+    print(f"{len(skipped)} move(s) skipped by never-move rules; list: {f}")
     return f
 
 
@@ -232,7 +253,7 @@ def cmd_dryrun(args):
     p, h = _plan(args, run_dir)
     client = _client(d, read_only=True)
     res = swarm.dry_run(client, p, _inv(run_dir), _fmap(d), d)
-    _write_skipped(run_dir, h, res.get("skipped_kept_in_synomize", []))
+    _write_skipped(run_dir, h, res.get("skipped_by_rule", []))
     res["command_id"] = cmd["command_id"]
     res["api_requests"] = client.requests_sent
     runs.write_json(run_dir / "dryrun.json", res)
@@ -290,7 +311,7 @@ def cmd_run(args):
         sys.exit("refused: no passing dry run for this exact plan; run `drive dryrun` first")
     appr = _approved(d, run_dir, h)
     if not appr:
-        sys.exit(f"refused: plan {h[:12]} has no valid owner signature for this run (Angie: `drive approve {h[:8]} --plan ...`)")
+        sys.exit(f"refused: plan {h[:12]} has no valid owner signature for this run (owner: `drive approve {h[:8]} --plan ...`)")
     print(f"owner approval verified: signed by key {appr['verified_fingerprint']} (matches root-owned pin) at {appr['approved_at']}")
     shutil.copyfile(Path(args.plan).expanduser(), run_dir / "plan.json")
     if runs.control_state(run_dir) == "stop":                 # resuming after `drive stop`: clear the stop (a pause is kept)
@@ -311,7 +332,7 @@ def cmd_run(args):
     summary = {
         "run": run_dir.name, "plan_hash": h, "command_id": cmd["command_id"], "issued_by": cmd["issued_by"],
         "owner_approval": appr,
-        "skipped_kept_in_synomize": r.compiled["skipped"],
+        "skipped_by_rule": r.compiled["skipped"],
         "state": st["state"], "start_time": start, "end_time": now_iso(), "wall_seconds": secs,
         "files_moved": moved, "files_copied": sum(1 for x in ok if x["action"] == "copy"),
         "folders_created": sum(1 for x in ok if x["action"] == "create_folder"),
@@ -474,9 +495,9 @@ def cmd_trigger_setup(args):
     cfg = config_mod.load(args.config)
     code = trigger.setup(trigger.tcfg(cfg))
     print("New text trigger code (shown ONCE; only its hash is stored):\n\n  " + code + "\n")
-    print("Give it to Instinct. Texts it can send:\n  " + "\n  ".join(code + " " + c for c in (
+    print("Give it to your agent. Texts it can send:\n  " + "\n  ".join(code + " " + c for c in (
         "status", "inventory drive", "inventory icloud", "screenshot", "task <name>   (see text-tasks.json)",
-        "run <plan-hash-8>   (only a plan Angie signed with her passphrase)")))
+        "browse help", "run <plan-hash-8>   (only a plan signed with the owner passphrase)")))
     print("A text can never approve a plan. Running `trigger-setup` again replaces the code.")
 
 
@@ -498,7 +519,7 @@ def add_parser(sub):
 
     def p(name, fn, help_, run=True, plan=False):
         s = ds.add_parser(name, help=help_)
-        s.add_argument("--issued-by", help="who issued this command (e.g. Instinct); recorded in the evidence trail")
+        s.add_argument("--issued-by", help="who issued this command (e.g. agent); recorded in the evidence trail")
         if run:
             s.add_argument("--run", help="run folder name or prefix (default: latest)")
         if plan:
@@ -506,6 +527,8 @@ def add_parser(sub):
         s.set_defaults(fn=fn)
         return s
 
+    s = p("init", cmd_init, "create default ~/.pcmcp/folder-map.json and ~/.pcmcp/text-tasks.json", run=False)
+    s.add_argument("--force", action="store_true", help="overwrite existing files")
     s = p("auth", cmd_auth, "OWNER, once: sign in to Google in the browser", run=False)
     s.add_argument("--no-browser", action="store_true")
     s = p("inventory", cmd_inventory, "read-only export of every file's metadata; starts a new run folder", run=False)
@@ -533,8 +556,8 @@ def add_parser(sub):
     s = p("rollback", cmd_rollback, "OWNER: put every file back from the receipts, then prove it")
     s.add_argument("--yes", action="store_true")
     p("pools", cmd_pools, "show leads and sub-bot pools", run=False)
-    p("trigger-setup", cmd_trigger_setup, "OWNER: create the secret text code for Instinct", run=False)
-    s = p("trigger-watch", cmd_trigger_watch, "watch Messages for Instinct's coded texts and text back results (status, inventory, screenshot, task, signed run)", run=False)
+    p("trigger-setup", cmd_trigger_setup, "OWNER: create the secret text code for text triggers", run=False)
+    s = p("trigger-watch", cmd_trigger_watch, "watch Messages for coded texts and text back results (status, inventory, screenshot, task, browse, signed run)", run=False)
     s.add_argument("--once", action="store_true", help="check once and exit")
     s = p("fake-server", cmd_fake_server, "offline rehearsal: start a local fake Drive", run=False)
     s.add_argument("--port", type=int, default=8799); s.add_argument("--seed", type=int, default=600)

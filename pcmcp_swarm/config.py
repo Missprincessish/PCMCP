@@ -85,8 +85,16 @@ def defaults(base: Path) -> dict:
             "oauth_client_file": str(base / "drive_oauth_client.json"),   # downloaded from Google Cloud Console
             "token_file": str(base / "drive_token.json"),                  # written by `drive auth`, mode 0600
             "scope": "https://www.googleapis.com/auth/drive",             # moving existing files needs full Drive scope
-            "folder_map": str(Path(__file__).resolve().parent.parent / "folder-map.json"),
+            "folder_map": str(base / "folder-map.json"),
+            "tasks_file": str(base / "text-tasks.json"),
             "runs_dir": None,                               # None = <data_dir>/drive_runs
+            "trigger": {
+                "browse_roots": {
+                    "downloads": str(Path.home() / "Downloads"),
+                    "documents": str(Path.home() / "Documents"),
+                    "icloud": str(Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"),
+                },
+            },
             # Leads (A create, B copy/move, E archive) each command a pool of sub-bots. Leads + sub-bots <= 100.
             "pools": {"A": 10, "B": 30, "E": 10, "I": 30},     # I = read-only inventory lead
             "batch_size": 100,                              # Google's max calls per batch request
