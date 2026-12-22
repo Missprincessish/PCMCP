@@ -119,6 +119,15 @@ function SourceCard({ c, opt, notify }: { c: Connection; opt: Opt; notify: (s: s
   const [metrics, setMetrics] = useState<MetricInfo[] | null>(null)
   const [picked, setPicked] = useState<string[]>(c.metrics)
   const act = async (f: () => Promise<any>, ok?: string) => { try { const r = await f(); await L.refresh(); notify(ok || (r?.results?.[0] ? `${c.label}: ${r.results[0].status}${r.results[0].detail ? ' · ' + r.results[0].detail : ''}` : 'Done')) } catch (e: any) { notify(e.message) } }
+  const onEnterKey = async () => {
+    try {
+      const r = await L.client.enterKey(c.id)
+      await L.refresh()
+      notify(r.saved ? `${c.label}: key saved on this computer. Press Read now to fetch data.` : `${c.label}: key window closed without saving.`)
+    } catch (e: any) {
+      notify(e.message)
+    }
+  }
   const rows = rowsFor(L, c)
   const needsKey = !!opt?.key && !c.has_secret
   useEffect(() => { setPicked(c.metrics) }, [c.metrics.join(',')])  // eslint-disable-line
@@ -132,7 +141,7 @@ function SourceCard({ c, opt, notify }: { c: Connection; opt: Opt; notify: (s: s
     {metrics && <div style={{ display: 'grid', gap: 4 }}>{metrics.map(m => <label key={m.name} style={{ display: 'flex', gap: 6, fontSize: 11 }}><input type="checkbox" checked={picked.includes(m.name)} onChange={e => setPicked(e.target.checked ? [...picked, m.name] : picked.filter(x => x !== m.name))} />{metricLabel(m.name)} <small style={{ opacity: .6 }}>{String(m.description || '')}</small></label>)}
       <button className="primary-button" disabled={!picked.length} onClick={() => act(async () => { await L.client.chooseMetrics(c.id, picked); setMetrics(null); return L.client.collect(c.id) })}>Save and read now</button></div>}
     {L.manage && <div className="connection-actions">
-      {opt?.key && <button onClick={() => act(() => L.client.enterKey(c.id), 'Type the key in the window that opened, then press Read now here.')}>{c.has_secret ? 'Change key' : 'Enter key'}</button>}
+      {opt?.key && <button onClick={onEnterKey}>{c.has_secret ? 'Change key' : 'Enter key'}</button>}
       <button disabled={needsKey || !c.metrics.length} onClick={() => act(() => L.client.collect(c.id))}>Read now</button>
       <button onClick={async () => { try { setMetrics((await L.client.availableMetrics(c.id)).metrics) } catch (e: any) { notify(e.message) } }}>{c.type === 'csv' ? 'Choose columns' : 'Choose metrics'}</button>
       <button className="disconnect" onClick={() => act(() => L.client.removeConnection(c.id, false), `${c.label} removed. Stored history stays on this computer.`)}>Remove</button>

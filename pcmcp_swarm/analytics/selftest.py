@@ -465,6 +465,27 @@ def main(argv=None) -> int:
         st_u, _, _, _ = H("POST", f"/v1/connections/{cid2}/secret-link", {})
         pc = Engine(cfg, paths); pc.add("pypi", "nokey", {"package": "pcmcp"}); nk = [c for c in pc.list() if c["label"] == "nokey"][0]["id"]; pc.close()
         check("keyless connector types get no key page", H("POST", f"/v1/connections/{nk}/secret-link", {})[0] == 400)
+        bad_so = [H("POST", f"/v1/connections/{cid2}/secret-link", {"origin": "*", "state": "s"})[0],
+                  H("POST", f"/v1/connections/{cid2}/secret-link", {"origin": "javascript:alert(1)", "state": "s"})[0],
+                  H("POST", f"/v1/connections/{cid2}/secret-link", {"origin": "https://evil.example", "state": "s"})[0]]
+        check("secret-link refuses wildcard, malformed, and mismatched origins", bad_so == [400, 400, 403], bad_so)
+        st_l2, _, j_l2, _ = H("POST", f"/v1/connections/{cid2}/secret-link", {"state": "secstate42", "origin": UI})
+        lt2 = _up.parse_qs(_up.urlparse(j_l2["url"]).query)["t"][0]
+        FORM_S = "application/x-www-form-urlencoded"
+        sec_csrf = [R3("POST", "/secret", token=False, body=b"t=" + lt2.encode() + b"&k=GHKEYsecret999", ctype=FORM_S, extra=h)[0]
+                    for h in ({"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+                              {"Origin": "null"},
+                              {"Origin": "https://evil.example", "Sec-Fetch-Site": "same-origin"})]
+        check("POST /secret rejects cross-site form posts and preserves the pending token", sec_csrf == [403, 403, 403] and lt2 in srv3.pending, sec_csrf)
+        st_s2, hd_s2, _, raw_s2 = R3("POST", "/secret", token=False, body=b"t=" + lt2.encode() + b"&k=GHKEYsecret999", ctype=FORM_S, extra={"Origin": "null", "Sec-Fetch-Site": "same-origin"})
+        page_s2 = raw_s2.decode()
+        nonce_m = _re.search(r"script-src 'nonce-([^']+)'", hd_s2.get("Content-Security-Policy", ""))
+        check("POST /secret notifies window.opener with exact origin, state, window.close(), matching nonce, and zero secret leakage",
+              st_s2 == 200 and nonce_m is not None and f"<script nonce={nonce_m[1]}>" in page_s2
+              and '"type": "pcmcp-secret"' in page_s2 and f'"connection": "{cid2}"' in page_s2 and '"state": "secstate42"' in page_s2
+              and f'"{UI}")' in page_s2 and '"*"' not in page_s2 and "window.close()" in page_s2
+              and "GHKEYsecret999" not in page_s2,
+              (st_s2, page_s2[:400]))
         # --- real-browser shaped form posts (Chrome sends Origin: null + Sec-Fetch-Site on a same-origin form) -------------
         def newtok():
             return _re.search(r"name=t value=([\w-]+)", R3("GET", f"/approve?origin={_up.quote(UI)}", token=False)[3].decode())[1]

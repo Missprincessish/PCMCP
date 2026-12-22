@@ -303,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let popupWeb = closing.contentView as? WKWebView {
                 popupWeb.uiDelegate = nil
                 popupWeb.navigationDelegate = nil
+                closing.contentView = nil
             }
             childWindows.removeAll { $0 === closing }
         }
@@ -388,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: page bridge (folder/file picker, save, notifications, open)
     func userContentController(_ c: WKUserContentController, didReceive msg: WKScriptMessage) {
-        // Only our own main dashboard webView (main frame, http://127.0.0.1:<port>) may use the bridge.
+        // Only our own main dashboard webView (main frame, http://127.0.0.1:<port>) may use the bridge; child popups cannot.
         let o = msg.frameInfo.securityOrigin
         guard msg.webView === self.web,
               msg.frameInfo.isMainFrame, o.protocol == "http", o.host == "127.0.0.1", o.port == launch.port,
@@ -421,13 +422,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
     func js(_ s: String) -> String { (try? String(data: JSONSerialization.data(withJSONObject: [s]), encoding: .utf8)).map { String($0.dropFirst().dropLast()) } ?? "\"\"" }
 
-    // Links that open a new window: same-origin /secret and /approve open in child WebKit windows; external links go to the default browser.
+    // Links that open a new window: same-origin /secret, /approve, and initial about:blank popups open in child WebKit windows; external links go to the default browser.
     func isOurs(_ u: URL) -> Bool { u.scheme == "http" && u.host == "127.0.0.1" && u.port == launch.port }
+    func isPopupURL(_ u: URL) -> Bool { u.absoluteString == "about:blank" || (isOurs(u) && (u.path == "/approve" || u.path == "/secret")) }
     func handOff(_ u: URL) { if u.scheme == "https" || u.scheme == "http" { NSWorkspace.shared.open(u) } }   // nothing else (no file:, no custom schemes)
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-        guard let u = a.request.url else { return nil }
-        if !isOurs(u) { handOff(u); return nil }
-        guard w === self.web, u.path == "/secret" || u.path == "/approve" else { return nil }
+        if let u = a.request.url, u.absoluteString != "about:blank" {
+            if !isOurs(u) { handOff(u); return nil }
+            guard w === self.web, u.path == "/secret" || u.path == "/approve" else { return nil }
+        } else {
+            guard w === self.web else { return nil }
+        }
         let width = max(CGFloat(f.width?.doubleValue ?? 520), 420)
         let height = max(CGFloat(f.height?.doubleValue ?? 480), 360)
         let popupWeb = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: c)
@@ -440,7 +445,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             backing: .buffered,
             defer: false
         )
-        popupWin.title = u.path == "/secret" ? "Enter API Key — PCMCP" : "Allow Access — PCMCP"
+        let path = a.request.url?.path ?? ""
+        popupWin.title = path == "/approve" ? "Allow Access — PCMCP" : "Enter API Key — PCMCP"
         popupWin.isReleasedWhenClosed = false
         popupWin.delegate = self
         popupWin.backgroundColor = NSColor(red: 0.03, green: 0.035, blue: 0.03, alpha: 1)
@@ -474,6 +480,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler h: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let u = a.request.url else { return h(.cancel) }
+        if w !== self.web {
+            if isPopupURL(u) {
+                if u.path == "/secret" { w.window?.title = "Enter API Key — PCMCP" }
+                else if u.path == "/approve" { w.window?.title = "Allow Access — PCMCP" }
+                return h(.allow)
+            }
+            if a.targetFrame?.isMainFrame ?? true { handOff(u) }
+            return h(.cancel)
+        }
         if isOurs(u) || u.absoluteString == "about:blank" || (a.targetFrame?.isMainFrame == false && u.scheme == "about") { return h(.allow) }
         if a.targetFrame?.isMainFrame ?? true { handOff(u); return h(.cancel) }
         h(.cancel)

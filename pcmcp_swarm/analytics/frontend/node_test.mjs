@@ -26,6 +26,56 @@ const bad = new PcmcpClient({ api, fetchImpl: (u, o = {}) => fetch(u, { ...o, he
 bad.token = token;
 check("a session token used from another origin is refused by the server (403)", await bad.connections().then(() => false, e => e.status === 403));
 
+// enterKey() popup lifecycle tests (synchronous about:blank, failure cleanup, postMessage completion, close without saving)
+const gh = await c.addConnection({ type: "github", label: "key-test", params: { repo: "a/b" } });
+const mkWin = () => {
+  const listeners = new Set();
+  return {
+    location: { origin },
+    addEventListener: (_, fn) => listeners.add(fn),
+    removeEventListener: (_, fn) => listeners.delete(fn),
+    emit: (ev) => { for (const fn of [...listeners]) fn(ev); },
+  };
+};
+// 1. Synchronous about:blank open + postMessage completion
+let openedUrl = null;
+const popup1 = { closed: false, location: { href: "", replace(u) { this.href = u; } }, close() { this.closed = true; } };
+const wref1 = mkWin();
+const p1 = c.enterKey(gh.id, { windowRef: wref1, open: (u) => { openedUrl = u; return popup1; } });
+check("enterKey opens about:blank synchronously before awaiting secret-link", openedUrl === "about:blank");
+await new Promise(r => setTimeout(r, 150));
+check("enterKey navigates popup to /secret URL", popup1.location.href.includes("/secret?t="));
+const secretRes = await fetch(popup1.location.href);
+const secretHtml = await secretRes.text();
+const formTok = secretHtml.match(/name=t value=([\w-]+)/)[1];
+const postRes = await fetch(new URL("/secret", api), {
+  method: "POST",
+  headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null", "Sec-Fetch-Site": "same-origin" },
+  body: `t=${encodeURIComponent(formTok)}&k=ghp_test123456`
+});
+const postHtml = await postRes.text();
+const msgMatch = postHtml.match(/postMessage\((\{.*?\}),("(?:[^"\\]|\\.)*")\)/);
+check("POST /secret returns postMessage with exact origin and no secret", !!msgMatch && JSON.parse(msgMatch[2]) === origin && !postHtml.includes("ghp_test123456"));
+// Wrong origin should be ignored
+wref1.emit({ origin: "https://evil.example", data: JSON.parse(msgMatch[1]) });
+// Matching origin resolves enterKey with saved: true
+wref1.emit({ origin: new URL(popup1.location.href).origin, data: JSON.parse(msgMatch[1]) });
+const r1 = await p1;
+check("enterKey resolves {saved: true} on matching pcmcp-secret postMessage", r1 && r1.saved === true && r1.connection === gh.id);
+// 2. Closing window without saving resolves {saved: false}
+const popup2 = { closed: false, location: { href: "", replace(u) { this.href = u; } }, close() { this.closed = true; } };
+const wref2 = mkWin();
+const p2 = c.enterKey(gh.id, { windowRef: wref2, open: () => popup2 });
+await new Promise(r => setTimeout(r, 150));
+popup2.closed = true;
+const r2 = await p2;
+check("enterKey resolves {saved: false} when popup closes without saving", r2 && r2.saved === false && r2.connection === gh.id);
+// 3. API failure closes the synchronously-opened popup
+const popup3 = { closed: false, location: { href: "" }, close() { this.closed = true; } };
+const failedClosed = await c.enterKey("nonexistent-conn-id", { windowRef: mkWin(), open: () => popup3 }).then(() => false, () => popup3.closed === true);
+check("enterKey closes popup if secret-link request fails", failedClosed);
+await c.removeConnection(gh.id, true);
+
 // --- available() status handling & timeout / abort tests (mock fetch) ---
 const statusClient = (status) => new PcmcpClient({ api, fetchImpl: async () => ({ status, ok: status >= 200 && status < 300, json: async () => ({}) }) });
 check("available() returns true for HTTP 200", await statusClient(200).available());

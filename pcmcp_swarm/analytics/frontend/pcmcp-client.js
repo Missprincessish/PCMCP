@@ -162,13 +162,42 @@ export class PcmcpClient {
   addRule(spec)                       { return this._req("POST", "/v1/rules", spec); }
   removeRule(id)                      { return this._req("DELETE", `/v1/rules/${encodeURIComponent(id)}`); }
 
-  // For key-based connectors (GitHub traffic token, YouTube API key): opens a local page where the owner types the key.
-  // Call from a click handler. Resolves with the URL it opened.
-  async enterKey(id, { windowRef = window, open = null } = {}) {
-    const { url } = await this._req("POST", `/v1/connections/${encodeURIComponent(id)}/secret-link`, {});
-    const w = open ? open(url) : windowRef.open(url, "pcmcp-key", "width=520,height=420");
+  // For key-based connectors (GitHub traffic token, YouTube API key, ads/business): opens a local page where the owner
+  // types the key. Call from a click handler (popup blockers). Resolves with {saved, connection, url}.
+  async enterKey(id, { timeoutMs = 300000, windowRef = window, open = null } = {}) {
+    const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+    const w = open ? open("about:blank") : windowRef.open("about:blank", "pcmcp-key", "width=520,height=420");
     if (!w) throw new PcmcpError(0, "popup blocked: allow popups, then try again");
-    return url;
+    let url;
+    try {
+      const origin = windowRef.location && windowRef.location.origin;
+      const body = { state, ...(origin ? { origin } : {}) };
+      ({ url } = await this._req("POST", `/v1/connections/${encodeURIComponent(id)}/secret-link`, body));
+    } catch (e) {
+      try { w.close(); } catch (_) {}
+      throw e;
+    }
+    if (w.closed) return { saved: false, connection: id, url };
+    const expectedOrigin = new URL(url).origin;
+    return await new Promise((resolve, reject) => {
+      const done = (fn, v) => { windowRef.removeEventListener("message", onMsg); clearTimeout(t); clearInterval(poll); fn(v); };
+      const onMsg = (ev) => {
+        const d = ev.data;
+        if (ev.origin !== expectedOrigin || !d || d.type !== "pcmcp-secret" || d.state !== state || d.connection !== id) return;
+        done(resolve, { saved: true, connection: id, url });
+      };
+      windowRef.addEventListener("message", onMsg);
+      try {
+        if (w.location && typeof w.location.replace === "function") w.location.replace(url);
+        else if (w.location) w.location.href = url;
+      } catch (e) {
+        try { w.close(); } catch (_) {}
+        done(reject, e);
+        return;
+      }
+      const t = setTimeout(() => done(reject, new PcmcpError(0, "key entry timed out")), timeoutMs);
+      const poll = setInterval(() => { if (w.closed) done(resolve, { saved: false, connection: id, url }); }, 400);
+    });
   }
 }
 

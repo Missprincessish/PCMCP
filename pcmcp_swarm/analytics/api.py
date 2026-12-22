@@ -239,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         tok = h[7:]
         if hmac.compare_digest(tok.encode(), self.server.token.encode()):
-            return {"manage": self.server.allow_manage}
+            return {"manage": self.server.allow_manage, "origin": self.headers.get("Origin")}
         x = self.server.session(tok)
         o = self.headers.get("Origin")
         # Same-origin GETs carry no Origin header; accept them only when the browser says same-origin and the session
@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             o = x["origin"] if x and x["origin"] in self.server.own_origins() else None
         own = self.server.own_origins()
         if x and (o == x["origin"] or (o in own and x["origin"] in own)):
-            return {"manage": bool(x["manage"] and self.server.allow_manage)}
+            return {"manage": bool(x["manage"] and self.server.allow_manage), "origin": o}
         return None
 
     def do_OPTIONS(self):
@@ -325,7 +325,13 @@ class Handler(BaseHTTPRequestHandler):
                         eng.set_secret_file(info["connection"], key)
                 finally:
                     eng.close()
-                return self._html(200, PAGE_SHELL.format(nonce=nonce, title="Saved", body="<h1>Saved</h1><p>You can close this tab and go back to the app.</p>"), nonce)
+                origin = info.get("origin")
+                script = ""
+                if origin and valid_ui_origin(origin):
+                    msg = json.dumps({"type": "pcmcp-secret", "connection": info["connection"], "state": info.get("state", "")}).replace("<", "\\u003c")
+                    script = f"<script nonce={nonce}>try{{window.opener&&window.opener.postMessage({msg},{json.dumps(origin)});window.close()}}catch(e){{}}</script>"
+                return self._html(200, PAGE_SHELL.format(nonce=nonce, title="Saved", body=(
+                    "<h1>Saved</h1><p>You can close this tab and go back to the app.</p>" + script)), nonce)
         except ApiError as e:
             return self._html(e.status, PAGE_SHELL.format(nonce=nonce, title="PCMCP", body=f"<h1>Cannot continue</h1><p>{_html.escape(e.msg)}</p>"), nonce)
         return self._html(404, PAGE_SHELL.format(nonce=nonce, title="PCMCP", body="<h1>Not found</h1>"), nonce)
@@ -680,12 +686,39 @@ def _route_inner(srv, method, path, q, body, auth=None):
                 with _LOCK:
                     return 200, _public_connection(eng.select(parts[1], ms))
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "secret-link":
+                if body is not None and not isinstance(body, dict):
+                    raise ApiError(400, "body must be a JSON object")
+                b = body or {}
+                state = b.get("state", "")
+                if state is None:
+                    state = ""
+                if not isinstance(state, str):
+                    raise ApiError(400, "state must be a string")
+                state = state[:80]
+                req_origin = b.get("origin")
+                if req_origin is not None and not valid_ui_origin(req_origin):
+                    raise ApiError(400, "origin must be an exact https://host (or http://localhost for development)")
+                sess_origin = (auth or {}).get("origin")
+                own = srv.own_origins()
+                if sess_origin:
+                    if req_origin is not None:
+                        if not (req_origin == sess_origin or (req_origin in own and sess_origin in own)):
+                            raise ApiError(403, "origin does not match authenticated session")
+                        origin = req_origin
+                    else:
+                        origin = sess_origin if valid_ui_origin(sess_origin) else None
+                elif req_origin is not None:
+                    if req_origin not in srv.origins and req_origin not in own:
+                        raise ApiError(403, "origin not allowed")
+                    origin = req_origin
+                else:
+                    origin = None
                 c = eng.get(parts[1])
                 con = connectors.get(c["type"])
                 if con.auth not in ("token", "api_key") or c["type"] == "mcp":
                     raise ApiError(400, "this connection type does not take a key")
                 host = urlparse((c.get("params") or {}).get("api_base") or "https://" + (con.key_host(c.get("params") or {}) if hasattr(con, "key_host") else con.default_host)).hostname
-                t = srv.mint_pending(kind="secret", connection=c["id"], label=c["label"], host=host)
+                t = srv.mint_pending(kind="secret", connection=c["id"], label=c["label"], host=host, origin=origin, state=state)
                 return 200, {"url": f"http://127.0.0.1:{srv.port}/secret?t={t}", "expires_in": PENDING_TTL}
             if len(parts) == 3 and parts[0] == "connections" and parts[2] == "collect":
                 return 200, {"results": eng.collect(parts[1], lock=_LOCK)}
