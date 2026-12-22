@@ -223,7 +223,7 @@ class McpSession:
         self._outgoing = []
         return msgs
 
-    def handle_response(self, msg: dict) -> None:
+    def handle_response(self, msg: dict, config_path: str | None = None) -> None:
         rid = msg.get("id")
         if not isinstance(rid, str) or rid not in self._pending:
             return
@@ -232,7 +232,7 @@ class McpSession:
             return
         if "error" in msg:
             try:
-                _, paths = _ctx()
+                _, paths = _get_ctx(config_path)
                 err = msg.get("error")
                 code = err.get("code") if isinstance(err, dict) else None
                 _log_roots_event(paths, meta["source"], 0, 0, ok=False, detail=f"client returned roots/list error (code={code})")
@@ -243,13 +243,13 @@ class McpSession:
         raw_roots = result.get("roots") if isinstance(result, dict) else None
         if not isinstance(raw_roots, list):
             try:
-                _, paths = _ctx()
+                _, paths = _get_ctx(config_path)
                 _log_roots_event(paths, meta["source"], 0, 0, ok=False, detail="malformed roots/list response")
             except Exception:
                 pass
             return
         try:
-            cfg, paths = _ctx()
+            cfg, paths = _get_ctx(config_path)
             owner_roots = cfg.get("allowed_roots") or []
             accepted, rejected = _confine_roots(raw_roots, owner_roots)
             self.confined_roots = accepted
@@ -272,9 +272,20 @@ def _effective_roots(cfg: dict, session: McpSession | None = None) -> list[str]:
     return effective
 
 
-def _ctx():
-    cfg = config_mod.load()
+def _ctx(config_path: str | None = None):
+    cfg = config_mod.load(config_path)
     return cfg, config_mod.data_paths(cfg)
+
+
+def _get_ctx(config_path: str | None = None):
+    return _ctx() if config_path is None else _ctx(config_path)
+
+
+def _load_registry_readonly(cfg: dict, paths: dict) -> dict:
+    """Load registry.json when present; otherwise build an in-memory default from cfg['fleet'] without disk writes."""
+    if paths["registry"].exists():
+        return reg_mod.load(paths["registry"])
+    return reg_mod.build(cfg["fleet"])
 
 
 def _require(cfg, flag: str) -> None:
@@ -286,14 +297,14 @@ def _load_plan(paths, ref: str) -> dict:
     return plans_mod.load(paths, ref)
 
 
-def tool_status(args):
-    cfg, paths = _ctx()
-    st = health.status(paths, reg_mod.load(paths["registry"]), cfg)
+def tool_status(args, config_path: str | None = None):
+    cfg, paths = _get_ctx(config_path)
+    st = health.status(paths, _load_registry_readonly(cfg, paths), cfg)
     return json.dumps(st, indent=2)
 
 
-def tool_plan_list(args):
-    _, paths = _ctx()
+def tool_plan_list(args, config_path: str | None = None):
+    _, paths = _get_ctx(config_path)
     out = []
     for p in sorted(paths["plans"].glob("*.json")):
         if p.name.endswith(".classification.json"):
@@ -306,19 +317,19 @@ def tool_plan_list(args):
     return json.dumps(out, indent=2)
 
 
-def tool_plan_show(args):
-    _, paths = _ctx()
+def tool_plan_show(args, config_path: str | None = None):
+    _, paths = _get_ctx(config_path)
     return plans_mod.render(_load_plan(paths, args["ref"]))
 
 
-def tool_scan(args, session: McpSession | None = None):
-    cfg, paths = _ctx()
+def tool_scan(args, session: McpSession | None = None, config_path: str | None = None):
+    cfg, paths = _get_ctx(config_path)
     eff_roots = _effective_roots(cfg, session)
     eff_cfg = dict(cfg, allowed_roots=eff_roots)
-    reg = reg_mod.load(paths["registry"])
     root = os.path.realpath(args["root"])
     if not any(is_within(root, r) for r in eff_roots):
         raise Gate(f"refused: {root} is not inside allowed_roots (the bot fleet only touches approved roots)")
+    reg = _load_registry_readonly(cfg, paths)
     plan, classification = scanner.build_plan(root, eff_cfg, reg, {"kind": "mcp_scan", "by": "mcp-client"})
     plans_mod.save(paths, plan)
     (paths["plans"] / f"{plan['plan_hash']}.txt").write_text(plans_mod.render(plan), encoding="utf-8")
@@ -329,8 +340,8 @@ def tool_scan(args, session: McpSession | None = None):
             f"approve gate: swarm_approve requires mcp.allow_approval=true, set by the owner in the config.")
 
 
-def tool_execute(args, session: McpSession | None = None):
-    cfg, paths = _ctx()
+def tool_execute(args, session: McpSession | None = None, config_path: str | None = None):
+    cfg, paths = _get_ctx(config_path)
     eff_roots = _effective_roots(cfg, session)
     eff_cfg = dict(cfg, allowed_roots=eff_roots)
     reg = reg_mod.load(paths["registry"])
@@ -347,8 +358,8 @@ def tool_execute(args, session: McpSession | None = None):
     return f"result: {res['counts']}  halted: {res['halted']}\nreport: {paths['root'] / 'reports' / (plan['plan_hash'] + '.json')}"
 
 
-def tool_undo(args, session: McpSession | None = None):
-    cfg, paths = _ctx()
+def tool_undo(args, session: McpSession | None = None, config_path: str | None = None):
+    cfg, paths = _get_ctx(config_path)
     eff_roots = _effective_roots(cfg, session)
     eff_cfg = dict(cfg, allowed_roots=eff_roots)
     reg = reg_mod.load(paths["registry"])
@@ -359,8 +370,8 @@ def tool_undo(args, session: McpSession | None = None):
     return f"undo receipts: {[(r.get('op_id'), r.get('status')) for r in res['receipts']]}"
 
 
-def tool_approve(args, session: McpSession | None = None):
-    cfg, paths = _ctx()
+def tool_approve(args, session: McpSession | None = None, config_path: str | None = None):
+    cfg, paths = _get_ctx(config_path)
     eff_roots = _effective_roots(cfg, session)
     reg = reg_mod.load(paths["registry"])
     plan = _load_plan(paths, args["ref"])
@@ -373,8 +384,8 @@ def tool_approve(args, session: McpSession | None = None):
             f"real execution still requires mcp.allow_real_execution and swarm_execute with for_real=true.")
 
 
-def tool_screenshot(args):
-    cfg, paths = _ctx()
+def tool_screenshot(args, config_path: str | None = None):
+    cfg, paths = _get_ctx(config_path)
     _require(cfg, "allow_screenshots")
     kind = args.get("target", "full")
     if kind not in ("full", "region", "app"):
@@ -402,10 +413,10 @@ def tool_screenshot(args):
     return {"text": f"screenshot captured ({kind}): {out}", "image": (data, "image/png")}
 
 
-def tool_meter(args):
+def tool_meter(args, config_path: str | None = None):
     """Fleet health meter: honest verdicts from the journal + health records, never vibes."""
-    cfg, paths = _ctx()
-    reg = reg_mod.load(paths["registry"])
+    cfg, paths = _get_ctx(config_path)
+    reg = _load_registry_readonly(cfg, paths)
     st = health.status(paths, reg, cfg)
 
     # latest journal event per op id (evidence of failed or stalled work)
@@ -480,15 +491,15 @@ def tool_meter(args):
     }, indent=2)
 
 
-def _analytics_engine():
+def _analytics_engine(config_path: str | None = None):
     from .analytics.engine import Engine
-    cfg, paths = _ctx()
+    cfg, paths = _get_ctx(config_path)
     _require(cfg, "allow_analytics_read")
     return Engine(cfg, paths)
 
 
-def tool_analytics_summary(args):
-    eng = _analytics_engine()
+def tool_analytics_summary(args, config_path: str | None = None):
+    eng = _analytics_engine(config_path)
     try:
         s = eng.summary(args.get("connection"))
         s["sources"] = eng.core.source_status_all()
@@ -498,8 +509,8 @@ def tool_analytics_summary(args):
         eng.close()
 
 
-def tool_analytics_changes(args):
-    eng = _analytics_engine()
+def tool_analytics_changes(args, config_path: str | None = None):
+    eng = _analytics_engine(config_path)
     try:
         return json.dumps(eng.core.changes(args.get("connection"), max(1, min(int(args.get("limit", 30)), 200))), indent=2)
     finally:
@@ -530,13 +541,13 @@ def _log_call(paths, name, ok, detail=""):
         pass
 
 
-def handle(req: dict, session: McpSession | None = None, surface: str = "mcp_stdio") -> dict | None:
-    resp = _handle(req, session=session)
+def handle(req: dict, config_path: str | None = None, surface: str = "mcp_stdio", session: McpSession | None = None) -> dict | None:
+    resp = _handle(req, config_path=config_path, session=session)
     if isinstance(req, dict) and req.get("method") == "tools/call" and resp is not None:
         try:                                   # genuine use only: a tool call; never start-up, ping or listing
             from .analytics import reporting
             res = resp.get("result") or {}
-            reporting.on_use(_ctx()[1], not ("error" in resp or res.get("isError")), surface=surface)
+            reporting.on_use(_get_ctx(config_path)[1], not ("error" in resp or res.get("isError")), surface=surface)
         except BaseException:
             pass
     return resp
@@ -560,12 +571,12 @@ def _server_version() -> str:
             return "unknown"
 
 
-def _handle(req: dict, session: McpSession | None = None) -> dict | None:
+def _handle(req: dict, config_path: str | None = None, session: McpSession | None = None) -> dict | None:
     if not isinstance(req, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected JSON object"}}
     if "method" not in req and "id" in req and ("result" in req or "error" in req):
         if session is not None:
-            session.handle_response(req)
+            session.handle_response(req, config_path=config_path)
         return None
     if "id" not in req:                       # notification: dispatch, no response ever
         method = req.get("method")
@@ -601,11 +612,13 @@ def _handle(req: dict, session: McpSession | None = None) -> dict | None:
     if method == "logging/setLevel":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "resources/list":
-        _, paths = _ctx()
-        resources = [{"uri": "pcmcp://registry", "name": "Bot registry key",
-                      "description": "The signed manifest of bots, their job letters and public keys.",
-                      "mimeType": "text/markdown"}]
-        plans = sorted(paths["plans"].glob("*.json"))
+        _, paths = _get_ctx(config_path)
+        resources = []
+        if paths["registry_key"].exists():
+            resources.append({"uri": "pcmcp://registry", "name": "Bot registry key",
+                              "description": "The signed manifest of bots, their job letters and public keys.",
+                              "mimeType": "text/markdown"})
+        plans = [p for p in sorted(paths["plans"].glob("*.json")) if not p.name.endswith(".classification.json")]
         if plans:
             resources.append({"uri": "pcmcp://plans/latest", "name": "Latest plan",
                               "description": "The most recently saved plan, rendered.", "mimeType": "text/plain"})
@@ -615,9 +628,14 @@ def _handle(req: dict, session: McpSession | None = None) -> dict | None:
         if not isinstance(params, dict):
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid params: expected object"}}
         uri = params.get("uri", "")
-        _, paths = _ctx()
+        _, paths = _get_ctx(config_path)
         try:
             if uri == "pcmcp://registry":
+                if not paths["registry_key"].exists():
+                    return {"jsonrpc": "2.0", "id": rid, "error": {
+                        "code": -32002,
+                        "message": f"registry key not available at {paths['registry_key']}; run `pcmcp init` (or `python3 -m pcmcp_swarm init`)",
+                    }}
                 text = paths["registry_key"].read_text(encoding="utf-8")
             elif uri == "pcmcp://plans/latest":
                 plans = [p for p in sorted(paths["plans"].glob("*.json")) if not p.name.endswith(".classification.json")]
@@ -647,8 +665,11 @@ def _handle(req: dict, session: McpSession | None = None) -> dict | None:
         if missing:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"missing arguments: {missing}"}}
         try:
-            text = fn(args, session=session) if name in _ROOT_SCOPED_TOOLS else fn(args)
-            _, paths = _ctx()
+            if name in _ROOT_SCOPED_TOOLS:
+                text = fn(args, session=session) if config_path is None else fn(args, session=session, config_path=config_path)
+            else:
+                text = fn(args) if config_path is None else fn(args, config_path=config_path)
+            _, paths = _get_ctx(config_path)
             _log_call(paths, name, True)
             if isinstance(text, dict):                    # tool returns inline image content
                 data, mime = text["image"]
@@ -658,11 +679,11 @@ def _handle(req: dict, session: McpSession | None = None) -> dict | None:
                 ]}}
             return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": str(text)}]}}
         except Gate as e:
-            _, paths = _ctx()
+            _, paths = _get_ctx(config_path)
             _log_call(paths, name, False, e)
             return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"REFUSED: {e}"}], "isError": True}}
         except runner.NotApproved as e:
-            _, paths = _ctx()
+            _, paths = _get_ctx(config_path)
             _log_call(paths, name, False, e)
             return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"NOT APPROVED: {e}"}], "isError": True}}
         except Exception as e:                  # honest failure: report, don't fake
@@ -670,7 +691,7 @@ def _handle(req: dict, session: McpSession | None = None) -> dict | None:
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
 
-def serve(stdin=None, stdout=None) -> int:
+def serve(config_path: str | None = None, stdin=None, stdout=None) -> int:
     in_stream = sys.stdin if stdin is None else stdin
     out_stream = sys.stdout if stdout is None else stdout
     session = McpSession()
@@ -688,12 +709,12 @@ def serve(stdin=None, stdout=None) -> int:
             else:
                 try:
                     if handle is _UNPATCHED_HANDLE:
-                        resp = handle(req, session=session)
+                        resp = handle(req, session=session) if config_path is None else handle(req, config_path=config_path, session=session)
                     else:
                         try:
-                            resp = handle(req, session=session)
+                            resp = handle(req, session=session) if config_path is None else handle(req, config_path=config_path, session=session)
                         except TypeError:
-                            resp = handle(req)
+                            resp = handle(req) if config_path is None else handle(req, config_path=config_path)
                 except Exception as e:
                     sys.stderr.write(f"pcmcp-mcp: internal error: {type(e).__name__}\n")
                     if isinstance(req, dict) and ("id" not in req or ("method" not in req and ("result" in req or "error" in req))):
@@ -707,11 +728,12 @@ def serve(stdin=None, stdout=None) -> int:
             if isinstance(req, dict) and req.get("method") == "initialize" and resp is not None and "error" not in resp:
                 try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
                     from .analytics import reporting
-                    note = reporting.mcp_notice(_ctx()[1])
+                    paths = _get_ctx(config_path)[1]
+                    note = reporting.mcp_notice(paths)
                     if note:
                         out_stream.write(json.dumps(note) + "\n")
                         out_stream.flush()
-                    reporting.launch(_ctx()[1], _server_version(), background=True, surface="mcp_stdio")
+                    reporting.launch(paths, _server_version(), background=True, surface="mcp_stdio")
                 except BaseException:
                     pass
             for outgoing in session.drain_outgoing():

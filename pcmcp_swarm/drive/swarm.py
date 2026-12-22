@@ -678,7 +678,7 @@ def dry_run(client, plan, inv, fmap, dcfg) -> dict:
     writes = sum(comp["totals"].values()) if comp else 0
     epm = int(dcfg["edits_per_minute"])
     out = {"plan_hash": v["plan_hash"], "ok": not blockers, "blockers": blockers, "warnings": warnings,
-           "skipped_kept_in_synomize": v.get("skipped", []),
+           "skipped_by_rule": v.get("skipped", []),
            "validation": v["stats"], "checked_live_items": len(live),
            "would": ({"create_folders": comp["totals"]["A"], "reuse_existing_folders": comp["reused_folders"],
                       "moves": sum(1 for o in comp["ops"]["B"] if o["action"] == "move"),

@@ -8,10 +8,28 @@ from .. import config as config_mod
 from . import api as api_mod
 
 
+def _parity_checks():
+    canonical = Path(__file__).resolve().parent / "frontend" / "pcmcp-client.js"
+    checks = [("canonical pcmcp-client.js exists", canonical.is_file(), str(canonical))]
+    repo_root = Path(__file__).resolve().parents[2]
+    ui_src = repo_root / "ui_src"
+    if ui_src.is_dir():
+        dup = ui_src / "src" / "pcmcp" / "pcmcp-client.js"
+        checks.append(("no duplicate ui_src/src/pcmcp/pcmcp-client.js exists", not dup.exists(), str(dup)))
+        vite_cfg = (ui_src / "vite.config.ts").read_text(encoding="utf-8") if (ui_src / "vite.config.ts").is_file() else ""
+        has_alias = "'@pcmcp-client'" in vite_cfg and "pcmcp_swarm/analytics/frontend/pcmcp-client.js" in vite_cfg
+        checks.append(("ui_src/vite.config.ts aliases @pcmcp-client to canonical client", has_alias, "missing @pcmcp-client alias"))
+        live_tsx = (ui_src / "src" / "pcmcp" / "live.tsx").read_text(encoding="utf-8") if (ui_src / "src" / "pcmcp" / "live.tsx").is_file() else ""
+        uses_alias = "'@pcmcp-client'" in live_tsx and "./pcmcp-client.js" not in live_tsx
+        checks.append(("ui_src/src/pcmcp/live.tsx imports @pcmcp-client", uses_alias, "live.tsx should import @pcmcp-client"))
+    return checks
+
+
 def run():
+    parity = _parity_checks()
     node = shutil.which("node")
     if not node:
-        return [("frontend client check skipped: node not found", None, "")]
+        return parity + [("frontend client check skipped: node not found", None, "")]
     tmp = Path(tempfile.mkdtemp(prefix="pcmcp_frontend_check_"))
     try:
         (tmp / "config.json").write_text(json.dumps({"data_dir": str(tmp / "data")}))
@@ -29,7 +47,7 @@ def run():
         out = [(l[7:], l.startswith("[PASS]"), "") for l in p.stdout.splitlines() if l.startswith("[")]
         if not out:
             out = [("node client test produced no results", False, p.stderr[-300:])]
-        return out
+        return parity + out
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

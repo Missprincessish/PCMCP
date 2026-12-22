@@ -1,6 +1,6 @@
 """Plan-file format (see DRIVE_PLAN_SPEC.md), validator, and compiler to bot operations.
 
-This module does NOT decide where anything goes. Instinct writes the plan. This code only checks the
+This module does NOT decide where anything goes. An agent writes the plan. This code only checks the
 plan against the hard rules and turns it, unchanged, into a list of operations.
 """
 from __future__ import annotations
@@ -105,8 +105,8 @@ def skip_rules(fmap: dict) -> list:
 
 
 def skipped_moves(plan: dict, inv: dict, fmap: dict) -> dict:
-    """Direct moves/copies the plan asks for that a "skip" rule forbids (3D assets attached to Synomize).
-    They are NOT executed: the file stays where it is, and the list is shown to Angie. {file_id: rule_id}"""
+    """Direct moves/copies the plan asks for that a "skip" rule forbids.
+    They are NOT executed: the file stays where it is, and the list is shown to the owner. {file_id: rule_id}"""
     rules = skip_rules(fmap)
     if not rules:
         return {}
@@ -247,7 +247,7 @@ def validate(plan: dict, inv: dict, fmap: dict) -> dict:
     # --- effective final folder of every item, then the never-move rules (check #1)
     skipped = skipped_moves(plan, inv, fmap)
     for fid, rid in sorted(skipped.items(), key=lambda x: (items[x[0]]["path"] or "")):
-        W.append(("SKIPPED_KEPT_IN_SYNOMIZE", f"{items[fid]['path']!r} stays where it is ({rid}); the plan's move is skipped"))
+        W.append(("SKIPPED_BY_RULE", f"{items[fid]['path']!r} stays where it is ({rid}); the plan's move is skipped"))
     dest_of = {fid: d for g in (placements, archives) for d, ids in g.items() for fid in ids if fid not in skipped}
     eff_cache = {}
 
@@ -299,7 +299,7 @@ def validate(plan: dict, inv: dict, fmap: dict) -> dict:
     stats = {"files_in_scope": len(in_scope_files), "covered": len(set(seen) & in_scope_files),
              "to_review": len(placements.get(fmap.get("review_folder", "Review - Not Sure"), [])),
              "folders_to_create": len(creates), "new_folders_declared": len(declared), "mode": mode,
-             "skipped_kept_in_synomize": len(skipped)}
+             "skipped_by_rule": len(skipped)}
     return {"ok": not E, "errors": E, "warnings": W, "stats": stats, "plan_hash": plan_hash(plan),
             "skipped": [{"file_id": f, "path": items[f]["path"], "rule": r} for f, r in sorted(skipped.items())]}
 

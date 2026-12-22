@@ -1,0 +1,19 @@
+{
+  "schema": "pcmcp.text_tasks",
+  "schema_version": 1,
+  "_about": "Named READ-ONLY terminal tasks an agent may run by text: `PCMCP-<code> task <name>`. Each task is a fixed command (no shell, nothing from the text is passed in). {HOME} expands to the current user's home folder. Every task is validated at load time against the read-only allowlist in pcmcp_swarm/drive/tasks.py.",
+  "tasks": [
+    {"name": "disk_space", "description": "Free and used space on every disk", "argv": ["/bin/df", "-h"], "timeout": 30},
+    {"name": "top_processes", "description": "Processes sorted by CPU", "argv": ["/bin/ps", "-Ao", "pid,pcpu,pmem,etime,comm", "-r"], "timeout": 30},
+    {"name": "uptime", "description": "Uptime and load", "argv": ["/usr/bin/uptime"], "timeout": 15},
+    {"name": "macos_version", "description": "macOS version", "argv": ["/usr/bin/sw_vers"], "timeout": 15},
+    {"name": "battery", "description": "Battery and power source", "argv": ["/usr/bin/pmset", "-g", "batt"], "timeout": 15},
+    {"name": "memory", "description": "Memory statistics", "argv": ["/usr/bin/vm_stat"], "timeout": 15},
+    {"name": "network", "description": "Active network interfaces", "argv": ["/usr/sbin/scutil", "--nwi"], "timeout": 15},
+    {"name": "disks", "description": "Disks and volumes", "argv": ["/usr/sbin/diskutil", "list"], "timeout": 30},
+    {"name": "downloads_listing", "description": "Files in Downloads (names, sizes, dates)", "argv": ["/bin/ls", "-la", "{HOME}/Downloads"], "timeout": 30},
+    {"name": "desktop_listing", "description": "Files on the Desktop (names, sizes, dates)", "argv": ["/bin/ls", "-la", "{HOME}/Desktop"], "timeout": 30},
+    {"name": "icloud_size", "description": "Total size of iCloud Drive (metadata only, nothing downloaded)", "argv": ["/usr/bin/du", "-sh", "{HOME}/Library/Mobile Documents/com~apple~CloudDocs"], "timeout": 300},
+    {"name": "icloud_sync_status", "description": "iCloud Drive sync status", "argv": ["/usr/bin/brctl", "status"], "timeout": 60}
+  ]
+}
