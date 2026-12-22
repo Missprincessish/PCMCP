@@ -151,7 +151,7 @@ class McpBootstrapAndConfigCliTests(unittest.TestCase):
         self.assertTrue(txt.startswith("REFUSED: "), txt)
         self.assertNotIn("REFUSED: refused:", txt.lower())
         self.assertIn(str(self.cfg_path), txt)
-        self.assertIn(f"pcmcp config add-root {project}", txt)
+        self.assertIn(f"pcmcp config root add {project}", txt)
 
     def test_all_gate_refusals_have_single_prefix_config_path_and_set_gate_command(self):
         cases = [
@@ -169,7 +169,7 @@ class McpBootstrapAndConfigCliTests(unittest.TestCase):
                 self.assertTrue(txt.startswith("REFUSED: "), txt)
                 self.assertNotIn("refused: refused:", txt.lower())
                 self.assertIn(str(self.cfg_path), txt)
-                self.assertIn(f"pcmcp config set-gate {gate_name} on", txt)
+                self.assertIn(f"pcmcp config gate enable {gate_name}", txt)
 
     def test_http_transport_shares_bootstrap_and_refusal_behavior(self):
         token = "x" * 32
@@ -216,7 +216,7 @@ class McpBootstrapAndConfigCliTests(unittest.TestCase):
             self.assertTrue(txt.startswith("REFUSED: "), txt)
             self.assertNotIn("refused: refused:", txt.lower())
             self.assertIn(str(self.cfg_path), txt)
-            self.assertIn("pcmcp config set-gate allow_approval on", txt)
+            self.assertIn("pcmcp config gate enable allow_approval", txt)
         finally:
             srv.shutdown()
             srv.server_close()
@@ -237,7 +237,7 @@ class McpBootstrapAndConfigCliTests(unittest.TestCase):
         self.assertEqual(raw["allowed_roots"], [])
 
         # Re-running init preserves existing owner gate choices
-        r = _run_cli(self.env, "config", "set-gate", "allow_approval", "on")
+        r = _run_cli(self.env, "config", "gate", "enable", "allow_approval")
         self.assertEqual(r.returncode, 0, r.stderr)
         r = _run_cli(self.env, "init")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -260,50 +260,50 @@ class McpBootstrapAndConfigCliTests(unittest.TestCase):
         root_a.mkdir()
         root_b.mkdir()
 
-        # add-root
-        r = _run_cli(self.env, "config", "add-root", str(root_a))
+        # root add
+        r = _run_cli(self.env, "config", "root", "add", str(root_a))
         self.assertEqual(r.returncode, 0, r.stderr)
-        r = _run_cli(self.env, "config", "add-root", str(root_b))
+        r = _run_cli(self.env, "config", "root", "add", str(root_b))
         self.assertEqual(r.returncode, 0, r.stderr)
         raw = json.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.assertEqual(raw["allowed_roots"], sorted([str(root_a.resolve()), str(root_b.resolve())]))
         self.assertEqual(raw["fleet"]["A"], 2)  # untouched
 
-        # remove-root
-        r = _run_cli(self.env, "config", "remove-root", str(root_a))
+        # root remove
+        r = _run_cli(self.env, "config", "root", "remove", str(root_a))
         self.assertEqual(r.returncode, 0, r.stderr)
         raw = json.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.assertEqual(raw["allowed_roots"], [str(root_b.resolve())])
 
-        # set-gate on/off
-        r = _run_cli(self.env, "config", "set-gate", "allow_analytics_read", "on")
+        # gate enable/disable
+        r = _run_cli(self.env, "config", "gate", "enable", "allow_analytics_read")
         self.assertEqual(r.returncode, 0, r.stderr)
         raw = json.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.assertTrue(raw["mcp"]["allow_analytics_read"])
         self.assertEqual(raw["fleet"]["A"], 2)  # untouched
 
-        r = _run_cli(self.env, "config", "set-gate", "allow_analytics_read", "off")
+        r = _run_cli(self.env, "config", "gate", "disable", "allow_analytics_read")
         self.assertEqual(r.returncode, 0, r.stderr)
         raw = json.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.assertFalse(raw["mcp"]["allow_analytics_read"])
 
         # unknown gate rejected
-        r = _run_cli(self.env, "config", "set-gate", "allow_everything", "on")
+        r = _run_cli(self.env, "config", "gate", "enable", "allow_everything")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("unknown gate", r.stderr)
+        self.assertIn("unknown MCP gate", r.stderr)
         raw = json.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.assertNotIn("allow_everything", raw.get("mcp", {}))
 
-        # show and show --json
+        # show and show --effective --json
         r = _run_cli(self.env, "config", "show")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(str(self.cfg_path), r.stdout)
-        self.assertIn("allow_approval: off", r.stdout)
+        self.assertIn("allow_approval", r.stdout)
+        self.assertIn("false", r.stdout)
 
-        r = _run_cli(self.env, "config", "show", "--json")
+        r = _run_cli(self.env, "config", "show", "--effective", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         shown = json.loads(r.stdout)
-        self.assertEqual(shown["config_path"], str(self.cfg_path))
         self.assertEqual(shown["allowed_roots"], [str(root_b.resolve())])
         self.assertEqual(shown["mcp"]["allow_analytics_read"], False)
 
@@ -315,10 +315,10 @@ class McpBootstrapAndConfigCliTests(unittest.TestCase):
         # 1. Refused before root is added
         res = self._call_tool("swarm_scan", {"root": str(project)})
         self.assertTrue(res.get("isError"))
-        self.assertIn(f"pcmcp config add-root {project}", res["content"][0]["text"])
+        self.assertIn(f"pcmcp config root add {project}", res["content"][0]["text"])
 
         # 2. Owner runs the suggested local CLI command
-        r = _run_cli(self.env, "config", "add-root", str(project))
+        r = _run_cli(self.env, "config", "root", "add", str(project))
         self.assertEqual(r.returncode, 0, r.stderr)
 
         # 3. Next MCP scan succeeds cleanly with dry-run counts

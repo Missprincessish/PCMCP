@@ -138,7 +138,7 @@ def _require(cfg, flag: str) -> None:
         cpath = _config_path(cfg)
         raise Gate(
             f"mcp.{flag} is false in {cpath}. "
-            f"The owner must enable it locally: pcmcp config set-gate {flag} on "
+            f"The owner must enable it locally: pcmcp config gate enable {flag} "
             f"(an MCP client cannot enable it)."
         )
 
@@ -158,7 +158,7 @@ def tool_status(args):
     if not st["allowed_roots"]:
         st["setup_note"] = (
             f"allowed_roots is empty in {st['config_path']}; "
-            "run `pcmcp config add-root <path>` (or `pcmcp init --allow-root <path>`) locally before scanning."
+            "run `pcmcp config root add <path>` (or `pcmcp init --allow-root <path>`) locally before scanning."
         )
     return json.dumps(st, indent=2)
 
@@ -192,11 +192,11 @@ def tool_scan(args):
         if not cfg["allowed_roots"]:
             raise Gate(
                 f"allowed_roots is empty in {cpath} (the bot fleet only touches approved roots). "
-                f"Run locally: pcmcp config add-root {quoted}"
+                f"Run locally: pcmcp config root add {quoted}"
             )
         raise Gate(
             f"{root} is not inside allowed_roots in {cpath} (the bot fleet only touches approved roots). "
-            f"Run locally: pcmcp config add-root {quoted}"
+            f"Run locally: pcmcp config root add {quoted}"
         )
     if not initialized:
         reg_mod.save(paths["registry"], reg)
@@ -208,7 +208,7 @@ def tool_scan(args):
     res = runner.execute(paths, cfg, reg, plan, dry_run=True, log=lambda *_: None)
     return (f"plan {plan['plan_hash']}\nPROPOSED, awaiting owner approval.\n"
             f"dry-run counts (nothing changed): {res['counts']}\n"
-            f"approve gate: swarm_approve requires mcp.allow_approval=true (pcmcp config set-gate allow_approval on).")
+            f"approve gate: swarm_approve requires mcp.allow_approval=true (pcmcp config gate enable allow_approval).")
 
 
 def tool_execute(args):
@@ -499,7 +499,7 @@ def _handle(req: dict) -> dict | None:
                     f"- mcp_gates: {json.dumps(mcp_gates, sort_keys=True)}",
                 ]
                 if not allowed_roots:
-                    lines.append("- note: allowed_roots is empty; run `pcmcp config add-root <path>` locally before scanning.")
+                    lines.append("- note: allowed_roots is empty; run `pcmcp config root add <path>` locally before scanning.")
                 text = "\n".join(lines) + "\n"
             elif uri == "pcmcp://plans/latest":
                 plans = [p for p in sorted(paths["plans"].glob("*.json")) if not p.name.endswith(".classification.json")]

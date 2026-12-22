@@ -6,6 +6,7 @@ The config file and the secret live OUTSIDE the repo.
 from __future__ import annotations
 
 import copy
+import json
 import os
 from pathlib import Path
 
@@ -29,7 +30,7 @@ def defaults(base: Path) -> dict:
         "data_dir": str(base / "data"),
         # Bots may only touch paths inside one of these roots. Empty = nothing allowed.
         "allowed_roots": [],
-        # MCP safety gates: all off by default. Enable locally with `pcmcp config set-gate <name> on`.
+        # MCP safety gates: all off by default. Enable locally with `pcmcp config gate enable <name>`.
         "mcp": {gate: False for gate in MCP_GATES},
         "doorbell": {
             # The trigger string. MUST be changed. It is a doorbell only: it carries no authority.
@@ -122,10 +123,34 @@ def config_path(explicit: str | None = None) -> Path:
     return Path(explicit or os.environ.get("PCMCP_CONFIG") or DEFAULT_CONFIG_PATH).expanduser()
 
 
+def read_user_config(cp: Path) -> dict:
+    """Read sparse user config JSON, wrapping syntax or top-level type errors in a descriptive ValueError."""
+    try:
+        raw = read_json(cp, {})
+    except json.JSONDecodeError as e:
+        raise ValueError(
+            f"invalid JSON in config file {cp} (line {e.lineno}, column {e.colno}): {e.msg}. "
+            f"Run `python3 -m pcmcp_swarm config doctor` to diagnose."
+        ) from e
+    except UnicodeDecodeError as e:
+        raise ValueError(
+            f"could not decode config file {cp} as UTF-8: {e}. "
+            f"Run `python3 -m pcmcp_swarm config doctor` to diagnose."
+        ) from e
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"invalid config file {cp}: expected a JSON object, got {type(raw).__name__}. "
+            f"Run `python3 -m pcmcp_swarm config doctor` to diagnose."
+        )
+    return raw
+
+
 def load(explicit: str | None = None) -> dict:
     cp = config_path(explicit)
-    cfg = _merge(defaults(cp.parent), read_json(cp, {}) or {})
-    cfg["_path"] = str(config_path(explicit))
+    cfg = _merge(defaults(cp.parent), read_user_config(cp))
+    cfg["_path"] = str(cp)
     return cfg
 
 
