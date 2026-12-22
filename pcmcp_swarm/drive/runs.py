@@ -2,7 +2,7 @@
 
 One folder per run, named by timestamp, holds everything the demo needs:
   commands.jsonl     every command issued against this run (who, argv, parent process chain)
-  inventory.json     read-only inventory export (the hand-off to Instinct)
+  inventory.json     read-only inventory export (the hand-off to the planning agent)
   before_listing.json / after_listing.json / rollback_listing.json
   plan.json          the exact plan file that ran (copied in), approvals.jsonl
   dryrun.json, chunks.json, status.json, control.json, events.jsonl

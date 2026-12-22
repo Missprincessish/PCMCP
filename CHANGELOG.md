@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+Smaller download on Linux and Windows.
+- The Mac app (the PCMCP program and its icon, about 1.5 MB) now comes only in the Mac download. pip picks the right one by itself, for new installs and for "Update now".
+- The source download on PyPI no longer carries the Mac app either, and the app's source code and build script are no longer installed at all (they stay in the GitHub repo).
+- If a Mac ends up without the app, `pcmcp app` tells you the exact command to get the Mac download (or, before macOS 12, that the app needs macOS 12).
+
+## 1.5.2 - 2026-12-17
+Installs from GitHub now send usage reports, the same as installs from PyPI.
+- Before, the reporting address was only added to the PyPI download, so a copy installed from GitHub (`pip install git+https://github.com/Missprincessish/PCMCP`, or a GitHub source download) had no address and sent nothing. The address now lives in the code itself, so every install reports the same way.
+- The address includes PostHog's write-only project key. It can only add events, never read them, and it was already inside every PyPI download.
+- Running PCMCP straight out of a git checkout (its own tests, CI, a developer's copy) never sends real reports.
+- Opt-out (`DO_NOT_TRACK=1`, `pcmcp analytics reporting off`) is unchanged.
+
+Also in this release (merged since 1.5.0):
+- Dashboard: visual, layout and UX fixes; works on narrower windows with collapsible side panels; dialogs and switches work from the keyboard; better text contrast (checked automatically on every change).
+- MCP server: newer protocol version negotiation, checks bad requests instead of crashing on them.
+- Windows fixes for archive, Drive, folder watching and screenshots.
+- Bots: safer handling of same-file moves, case-only renames and folder name collisions; faster, safer log writes.
+
+## 1.5.1 - 2026-12-17
+Fix: on a fresh install, the first usage report now gets sent even on a slow connection.
+- Before, the first report gave up after 3 seconds and then waited 10 minutes to try again, so it showed "queued, not sent".
+- Now each send gets 5 seconds, a failed send is retried half a second later, and the next tries come after 15 s, 1 min and 5 min (10 min at most).
+- The first command after a fresh install waits up to 12 seconds on exit so that first report can finish (once per install). Every other command still exits within half a second. If the connection is refused it exits right away; if the network just hangs, it waits 12 seconds at most.
+- The MCP server sends its report in the background and never delays startup or the first tool call.
+- Opt-out (`DO_NOT_TRACK=1`, `pcmcp analytics reporting off`) is unchanged. No other changes in this release.
+
 ## 1.5.0 - 2026-12-02
 PCMCP is now an app you click to open. Your dashboard updates itself with one button.
 - **PCMCP app (macOS).** Run `pcmcp app` once. It puts PCMCP in your Applications folder; after that you open it like any app (Launchpad, Spotlight, Dock). It starts PCMCP for you, opens the dashboard in its own window, and stays in the menu bar when you close the window so counting continues. Quit from the menu-bar icon. Optional "Start PCMCP when I log in". No Terminal, no commands to remember.
