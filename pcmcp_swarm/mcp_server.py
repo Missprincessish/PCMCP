@@ -392,6 +392,18 @@ def _server_version() -> str:
             return "unknown"
 
 
+def _initialize_instructions() -> str:
+    from .analytics import reporting
+    dest = reporting.receiver_name()
+    dest_note = f" to {dest}" if dest else " in release builds (PostHog Cloud US; this build has no reporting destination)"
+    return (
+        f"PCMCP usage reporting is ON by default{dest_note}: one pseudonymous report per day of use "
+        "(version, Python/OS family, command counts; never file paths, prompts, credentials, or tool arguments). "
+        "Opt out anytime via DO_NOT_TRACK=1, PCMCP_TELEMETRY=0, or `pcmcp analytics reporting off`. "
+        "Read the `pcmcp://privacy` resource for live reporting status and opt-out controls."
+    )
+
+
 def _handle(req: dict, config_path: str | None = None) -> dict | None:
     if not isinstance(req, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request: expected JSON object"}}
@@ -412,6 +424,7 @@ def _handle(req: dict, config_path: str | None = None) -> dict | None:
                              "logging": {},
                              "resources": {"listChanged": False}},
             "serverInfo": {"name": "pcmcp", "version": _server_version()},
+            "instructions": _initialize_instructions(),
         }}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
@@ -430,6 +443,9 @@ def _handle(req: dict, config_path: str | None = None) -> dict | None:
             resources.append({"uri": "pcmcp://registry", "name": "Bot registry key",
                               "description": "The signed manifest of bots, their job letters and public keys.",
                               "mimeType": "text/markdown"})
+        resources.append({"uri": "pcmcp://privacy", "name": "Usage reporting and privacy status",
+                          "description": "Live usage reporting status, destination, and opt-out instructions.",
+                          "mimeType": "application/json"})
         plans = [p for p in sorted(paths["plans"].glob("*.json")) if not p.name.endswith(".classification.json")]
         if plans:
             resources.append({"uri": "pcmcp://plans/latest", "name": "Latest plan",
@@ -449,6 +465,34 @@ def _handle(req: dict, config_path: str | None = None) -> dict | None:
                         "message": f"registry key not available at {paths['registry_key']}; run `pcmcp init` (or `python3 -m pcmcp_swarm init`)",
                     }}
                 text = paths["registry_key"].read_text(encoding="utf-8")
+            elif uri == "pcmcp://privacy":
+                from .analytics import reporting
+                dest = reporting.receiver_name()
+                payload = {
+                    "reporting": reporting.status(paths),
+                    "destination": dest,
+                    "destination_note": (
+                        f"Reports go to {dest}."
+                        if dest
+                        else reporting.no_dest_note().strip()
+                    ),
+                    "opt_out": {
+                        "cli": "pcmcp analytics reporting off",
+                        "env": ["DO_NOT_TRACK=1", "PCMCP_TELEMETRY=0"],
+                        "dashboard": "Privacy page toggle",
+                    },
+                    "never_sent": [
+                        "file names or paths",
+                        "prompts",
+                        "tool arguments",
+                        "passwords or keys",
+                        "error messages",
+                        "personal data (name or email)",
+                    ],
+                }
+                return {"jsonrpc": "2.0", "id": rid, "result": {
+                    "contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(payload, indent=2)}]
+                }}
             elif uri == "pcmcp://plans/latest":
                 plans = [p for p in sorted(paths["plans"].glob("*.json")) if not p.name.endswith(".classification.json")]
                 if not plans:
@@ -528,11 +572,9 @@ def serve(config_path: str | None = None) -> int:
                 try:                       # one-time usage-reporting notice as a standard logging notification, after the handshake reply
                     from .analytics import reporting
                     paths = _get_ctx(config_path)[1]
-                    note = reporting.mcp_notice(paths)
-                    if note:
-                        sys.stdout.write(json.dumps(note) + "\n")
-                        sys.stdout.flush()
-                    reporting.launch(paths, _server_version(), background=True, surface="mcp_stdio")
+                    reporting.mcp_notice(paths, out=sys.stdout)
+                    if reporting.active(paths):
+                        reporting.launch(paths, _server_version(), background=True, surface="mcp_stdio")
                 except BaseException:
                     pass
     finally:
