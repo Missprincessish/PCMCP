@@ -23,7 +23,7 @@ def _ctx(args):
 
 def cmd_init(args):
     cpath = config_mod.config_path(args.config)
-    user_cfg = read_json(cpath, {}) or {}
+    user_cfg = config_mod.read_user_config(cpath)
     if args.data_dir:
         user_cfg["data_dir"] = str(Path(args.data_dir).expanduser().resolve())
     roots = set(user_cfg.get("allowed_roots", []))
@@ -48,8 +48,12 @@ def cmd_init(args):
     _keygen(cfg, force=False)
     print(f"config:   {cpath}\ndata dir: {paths['root']}\nregistry: {paths['registry']}\nkey:      {paths['registry_key']}")
     print(f"allowed roots: {cfg['allowed_roots'] or 'NONE (bots will refuse everything until you add one)'}")
+    gates = cfg.get("mcp") or {}
+    if gates:
+        gate_summary = ", ".join(f"{k}={str(bool(v)).lower()}" for k, v in gates.items())
+        print(f"mcp gates:     {gate_summary}")
     if cfg["doorbell"]["trigger"].startswith("CHANGE-ME"):
-        print("NOTE: set doorbell.trigger in the config file; until then no ring can ever be valid.")
+        print("NOTE: set doorbell.trigger with `python3 -m pcmcp_swarm config set doorbell.trigger <phrase>`; until then no ring can ever be valid.")
 
 
 def _keygen(cfg, force):
@@ -272,6 +276,8 @@ def main(argv=None):
     s.add_argument("--allow-host", action="append", default=[], help="extra Host header value to accept (e.g. a tunnel hostname)")
     s.add_argument("--allow-origin", action="append", default=[], help="extra Origin to accept")
     s.set_defaults(fn=lambda args: (_ for _ in ()).throw(SystemExit(_mcp_main(args))))
+    from . import config_cli
+    config_cli.add_parser(sub)
     from .drive import cli as drive_cli
     drive_cli.add_parser(sub)
     from .analytics import cli as analytics_cli
@@ -287,7 +293,7 @@ def main(argv=None):
     _ok = True
     try:
         args.fn(args)
-    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, DriveError, ForbiddenOperation, ConnectorError) as e:
+    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, OSError, DriveError, ForbiddenOperation, ConnectorError) as e:
         _ok = False
         _reporting_end(_rep, _ok)
         sys.exit(f"error: {e}")
@@ -298,19 +304,30 @@ def main(argv=None):
     _reporting_end(_rep, True)
 
 
+def _reporting_surface(args) -> str:
+    cmd = getattr(args, "cmd", "") or ""
+    if cmd == "mcp":
+        return "mcp_http" if getattr(args, "http", False) else "mcp_stdio"
+    if cmd == "analytics" and getattr(args, "acmd", "") == "serve":
+        return "dashboard"
+    return "cli"
+
+
 def _reporting_start(args):
-    """Usage reporting hook. Must never break or slow a command, and never writes to stdout (the MCP protocol uses it)."""
+    """Usage reporting hook. Must never break or block command startup, and never writes to stdout (the MCP protocol uses it)."""
     try:
         from . import config as _c
         from .analytics import reporting
         cfg = _c.load(args.config)
         paths = _c.data_paths(cfg)
-        if getattr(args, "cmd", "") not in ("mcp",):      # the MCP server discloses over its own protocol-safe channel instead
+        cmd = getattr(args, "cmd", "") or "unknown"
+        surface = _reporting_surface(args)
+        if cmd not in ("mcp",):      # the MCP server discloses over its own protocol-safe channel instead
             reporting.show_notice_if_needed(paths)
-        if getattr(args, "cmd", "") != "mcp":      # an MCP server counts only when a tool is actually called
-            reporting.send_if_due(paths, _pcmcp_version())
-        reporting.launch(paths, _pcmcp_version(), background=(getattr(args, "cmd", "") == "mcp"))   # first report for this install ID; a short CLI command waits for it (max 3 s, first run only), a long-running MCP server sends in the background
-        return [paths, getattr(args, "cmd", "") or "unknown", False]
+        res = reporting.launch(paths, _pcmcp_version(), background=True, surface=surface)
+        if cmd != "mcp" and res != "scheduled":      # drain any parked outbox events in the background, never blocking startup
+            reporting.flush_async(paths, _pcmcp_version(), surface=surface)
+        return [paths, cmd, False, surface]
     except BaseException:
         return None
 
@@ -320,7 +337,11 @@ def _reporting_end(rep, ok):
         if rep and not rep[2] and rep[1] != "mcp":
             rep[2] = True        # record once even if a handled error then raises SystemExit
             from .analytics import reporting
-            reporting.record(rep[0], rep[1], ok)
+            surface = rep[3] if len(rep) > 3 else "cli"
+            reporting.record(rep[0], rep[1], ok, surface=surface)
+            if surface == "cli":
+                reporting.flush_async(rep[0], _pcmcp_version(), surface=surface, budget=reporting.FLUSH_BUDGET)
+                reporting.wait_pending(timeout=reporting.exit_wait_budget())
     except BaseException:
         pass
 
@@ -334,11 +355,12 @@ def _pcmcp_version():
 
 
 def _mcp_main(args=None):
+    config_path = getattr(args, "config", None) if args is not None else None
     if args is not None and getattr(args, "http", False):
         from .mcp_http import serve_http
-        return serve_http(args.host, args.port, args.allow_host, args.allow_origin)
+        return serve_http(args.host, args.port, args.allow_host, args.allow_origin, config_path=config_path)
     from .mcp_server import serve
-    return serve()
+    return serve(config_path=config_path)
 
 
 if __name__ == "__main__":

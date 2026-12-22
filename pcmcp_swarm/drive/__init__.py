@@ -1,6 +1,6 @@
 """PCMCP Swarm v2: Google Drive.
 
-The bots have no brains. Instinct writes the plan; this package validates it and executes it exactly.
+The bots have no brains. An agent writes the plan; this package validates it and executes it exactly.
 Nothing here classifies files, chooses destinations, downloads file bytes, or deletes anything.
 """
 from __future__ import annotations
