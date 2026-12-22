@@ -13,6 +13,14 @@ from .util import read_json
 
 DEFAULT_CONFIG_PATH = Path.home() / ".pcmcp" / "config.json"
 
+MCP_GATES = (
+    "allow_approval",
+    "allow_real_execution",
+    "allow_screenshots",
+    "allow_analytics_read",
+)
+
+
 def defaults(base: Path) -> dict:
     """Defaults; every path lives under `base` (the folder holding the config file)."""
     return {
@@ -21,6 +29,8 @@ def defaults(base: Path) -> dict:
         "data_dir": str(base / "data"),
         # Bots may only touch paths inside one of these roots. Empty = nothing allowed.
         "allowed_roots": [],
+        # MCP safety gates: all off by default. Enable locally with `pcmcp config set-gate <name> on`.
+        "mcp": {gate: False for gate in MCP_GATES},
         "doorbell": {
             # The trigger string. MUST be changed. It is a doorbell only: it carries no authority.
             "trigger": "CHANGE-ME-TO-A-UNIQUE-TRIGGER",

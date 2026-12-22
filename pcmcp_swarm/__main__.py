@@ -29,6 +29,12 @@ def cmd_init(args):
     roots = set(user_cfg.get("allowed_roots", []))
     roots.update(str(Path(r).expanduser().resolve()) for r in args.allow_root or [])
     user_cfg["allowed_roots"] = sorted(roots)
+    mcp_cfg = user_cfg.get("mcp")
+    if not isinstance(mcp_cfg, dict):
+        mcp_cfg = {}
+    for gate in config_mod.MCP_GATES:
+        mcp_cfg.setdefault(gate, False)
+    user_cfg["mcp"] = mcp_cfg
     if args.inbox:
         user_cfg.setdefault("checkin", {}).setdefault("local_inbox", {})["inbox_dir"] = str(Path(args.inbox).expanduser())
     if args.outbox:
@@ -233,6 +239,79 @@ def cmd_registry(args):
     print(reg_mod.render_key(reg))
 
 
+def cmd_config_show(args):
+    cfg, paths = _ctx(args)
+    gates = {gate: bool((cfg.get("mcp") or {}).get(gate, False)) for gate in config_mod.MCP_GATES}
+    info = {
+        "config_path": cfg["_path"],
+        "initialized": paths["registry"].exists(),
+        "data_dir": cfg["data_dir"],
+        "allowed_roots": list(cfg.get("allowed_roots") or []),
+        "mcp": gates,
+    }
+    if args.json:
+        print(json.dumps(info, indent=2))
+        return
+    print(f"config:        {info['config_path']}")
+    print(f"initialized:   {info['initialized']}")
+    print(f"data_dir:      {info['data_dir']}")
+    print(f"allowed_roots: {info['allowed_roots'] or '[] (none)'}")
+    print("mcp gates:")
+    for gate, enabled in gates.items():
+        print(f"  {gate}: {'on' if enabled else 'off'}")
+
+
+def cmd_config_add_root(args):
+    cpath = config_mod.config_path(args.config)
+    user_cfg = read_json(cpath, {}) or {}
+    resolved = str(Path(args.path).expanduser().resolve())
+    roots = set(user_cfg.get("allowed_roots") or [])
+    roots.add(resolved)
+    user_cfg["allowed_roots"] = sorted(roots)
+    atomic_write_json(cpath, user_cfg)
+    print(f"added allowed root {resolved} in {cpath}")
+
+
+def cmd_config_remove_root(args):
+    cpath = config_mod.config_path(args.config)
+    user_cfg = read_json(cpath, {}) or {}
+    raw = str(args.path)
+    expanded = str(Path(args.path).expanduser())
+    resolved = str(Path(args.path).expanduser().resolve())
+    targets = {raw, expanded, resolved}
+    existing = list(user_cfg.get("allowed_roots") or [])
+    remaining = []
+    removed = False
+    for r in existing:
+        r_resolved = str(Path(r).expanduser().resolve())
+        if r in targets or r_resolved == resolved:
+            removed = True
+        else:
+            remaining.append(r)
+    user_cfg["allowed_roots"] = sorted(set(remaining))
+    atomic_write_json(cpath, user_cfg)
+    if removed:
+        print(f"removed allowed root {resolved} from {cpath}")
+    else:
+        print(f"allowed root {resolved} was not present in {cpath}")
+
+
+def cmd_config_set_gate(args):
+    if args.name not in config_mod.MCP_GATES:
+        raise ValueError(
+            f"unknown gate {args.name!r}; expected one of: {', '.join(config_mod.MCP_GATES)}"
+        )
+    cpath = config_mod.config_path(args.config)
+    user_cfg = read_json(cpath, {}) or {}
+    mcp_cfg = user_cfg.get("mcp")
+    if not isinstance(mcp_cfg, dict):
+        mcp_cfg = {}
+    mcp_cfg[args.name] = args.value == "on"
+    user_cfg["mcp"] = mcp_cfg
+    atomic_write_json(cpath, user_cfg)
+    print(f"set mcp.{args.name} = {args.value} in {cpath}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m pcmcp_swarm", description="PCMCP deterministic bots")
     ap.add_argument("--config", help="config file (default $PCMCP_CONFIG or ~/.pcmcp/config.json)")
@@ -243,6 +322,21 @@ def main(argv=None):
     s.add_argument("--data-dir"); s.add_argument("--inbox"); s.add_argument("--outbox")
     s.add_argument("--force", action="store_true", help="rebuild registry from config.fleet")
     s.set_defaults(fn=cmd_init)
+    s = sub.add_parser("config", help="OWNER: inspect or update local config (allowed_roots and MCP safety gates)")
+    csub = s.add_subparsers(dest="config_action", required=True)
+    cs = csub.add_parser("show", help="show effective config path, allowed_roots, and MCP gates")
+    cs.add_argument("--json", action="store_true", help="output JSON")
+    cs.set_defaults(fn=cmd_config_show)
+    cs = csub.add_parser("add-root", help="add a folder to allowed_roots")
+    cs.add_argument("path", help="folder path to allow")
+    cs.set_defaults(fn=cmd_config_add_root)
+    cs = csub.add_parser("remove-root", help="remove a folder from allowed_roots")
+    cs.add_argument("path", help="folder path to remove")
+    cs.set_defaults(fn=cmd_config_remove_root)
+    cs = csub.add_parser("set-gate", help="enable or disable an MCP safety gate")
+    cs.add_argument("name", help=f"gate name ({', '.join(config_mod.MCP_GATES)})")
+    cs.add_argument("value", choices=["on", "off"], help="on or off")
+    cs.set_defaults(fn=cmd_config_set_gate)
     s = sub.add_parser("keygen"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_keygen)
     s = sub.add_parser("status", help="health dashboard"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_status)
     s = sub.add_parser("scan", help="dry-run scan a folder and propose a plan (changes nothing)")

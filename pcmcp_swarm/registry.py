@@ -81,7 +81,7 @@ def validate(reg: dict) -> list:
 def load(path) -> dict:
     reg = read_json(path)
     if reg is None:
-        raise FileNotFoundError(f"registry missing at {path}; run `python3 -m pcmcp_swarm init`")
+        raise FileNotFoundError(f"registry missing at {path}; run `pcmcp init`")
     problems = validate(reg)
     if problems:
         raise ValueError("registry invalid: " + "; ".join(problems))
