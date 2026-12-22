@@ -24,7 +24,6 @@ import secrets
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -715,6 +714,7 @@ def running_from_source() -> bool:
 def _post_v1_once(ev, request_id, attempt, timeout: float = None) -> str:
     """Single PostHog capture v1 HTTP POST. Returns 'ok', 'retry:<why>', or 'rejected:<why>'."""
     import urllib.error
+    import urllib.request
     host = DESTINATION["host"]
     if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PCMCP_NO_REAL_REPORTS") or running_from_source()) \
             and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:|/|$)", host):

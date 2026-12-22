@@ -4,7 +4,7 @@
 
 <!-- mcp-name: io.github.Missprincessish/pcmcp -->
 
-**Your AI's Deterministic Driver.**  
+**Your AI's Deterministic Driver.**
 *Because somebody has to keep AI between the lines.*
 
 PCMCP provides deterministic, owner-controlled computer operations through MCP, with signed approvals, auditable receipts, dry runs, and undo. It helps AI agents carry out real work across files and machines without giving them unchecked control.

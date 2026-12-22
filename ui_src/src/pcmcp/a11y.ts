@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useRef, type RefObject } from "react";
 
 /**
  * Shared dismissable overlay behavior for floating menus and search popovers.
@@ -11,49 +11,49 @@ export function useDismissableOverlay(
   containerRef: RefObject<HTMLElement | null>,
   triggerRef?: RefObject<HTMLElement | null>,
 ) {
-  const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return
+    if (!open) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (document.querySelector('dialog[open]')) return
-      e.preventDefault()
-      e.stopPropagation()
-      onCloseRef.current()
-      const trigger = triggerRef?.current
+      if (e.key !== "Escape") return;
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onCloseRef.current();
+      const trigger = triggerRef?.current;
       if (trigger && trigger.isConnected) {
-        trigger.focus()
+        trigger.focus();
       }
-    }
+    };
 
     const onPointerDown = (e: PointerEvent) => {
-      const container = containerRef.current
-      if (!container) return
+      const container = containerRef.current;
+      if (!container) return;
       if (e.target instanceof Node && !container.contains(e.target)) {
-        onCloseRef.current()
+        onCloseRef.current();
       }
-    }
+    };
 
-    const container = containerRef.current
+    const container = containerRef.current;
     const onFocusOut = (e: FocusEvent) => {
-      if (!container) return
-      const next = e.relatedTarget
+      if (!container) return;
+      const next = e.relatedTarget;
       if (next instanceof Node && !container.contains(next)) {
-        onCloseRef.current()
+        onCloseRef.current();
       }
-    }
+    };
 
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    container?.addEventListener('focusout', onFocusOut)
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    container?.addEventListener("focusout", onFocusOut);
 
     return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('pointerdown', onPointerDown)
-      container?.removeEventListener('focusout', onFocusOut)
-    }
-  }, [open, containerRef, triggerRef])
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+      container?.removeEventListener("focusout", onFocusOut);
+    };
+  }, [open, containerRef, triggerRef]);
 }

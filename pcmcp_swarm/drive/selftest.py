@@ -209,7 +209,7 @@ def run(tmp: Path, a):
         got = {i["id"] for i in inv["items"]}
         check("1b inventory covers 100% of the test folder", got == want and all(i["in_scope"] for i in inv["items"]), f"{len(got)}/{len(want)} items")
         check("1c inventory changed nothing (0 writes, state hash unchanged)", fake.c["writes_applied"] == w0 and fake.state_hash() == h0)
-        r2 = cli(env, cfg, "drive", "inventory", "--root", "root")
+        cli(env, cfg, "drive", "inventory", "--root", "root")
         whole = read_json(runs.find_run(d["runs_dir"], "latest") / "inventory.json")
         check("1d whole-Drive inventory covers 100% of the Drive", len(whole["items"]) == len(fake.files) - 1, f"{len(whole['items'])}/{len(fake.files) - 1}")
         check("1e no file contents read: inventory flags contents_opened=false, 0 download attempts", whole["contents_opened"] is False and fake.c["forbidden_attempts"] == 0)
@@ -521,7 +521,6 @@ def resilience(tmp: Path):
           proc.returncode == 3 and st.get("state") == "stopped" and st.get("done", 0) < st.get("planned", 0),
           f"done {st.get('done')}/{st.get('planned')}")
     r = cli(env, cfg, "drive", "run", "--plan", str(pf), *rn)
-    summ = read_json(run_dir / "summary.json") or {}
     rec = [x for x in read_jsonl(run_dir / "receipts.jsonl") if x.get("ok")]
     planned = sum(planfile.compile_ops(plan, inv, read_json(Path(d["folder_map"])))["totals"].values())
     ids = [x["op_id"] for x in rec]

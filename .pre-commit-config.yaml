@@ -1,0 +1,26 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+        exclude: ^ui_src/\.figma/make/dev\.json$
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+        exclude: ^pcmcp_swarm/analytics/ui/
+      - id: trailing-whitespace
+        exclude: ^pcmcp_swarm/analytics/ui/
+
+  - repo: local
+    hooks:
+      - id: oxfmt-check
+        name: oxfmt-check
+        entry: sh -c "pnpm --dir ui_src run format:check"
+        language: system
+        files: ^ui_src/
+        pass_filenames: false

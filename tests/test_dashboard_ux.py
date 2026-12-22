@@ -22,29 +22,27 @@ class DashboardUxFixesTest(unittest.TestCase):
 
     def test_modal_disclaimer_only_for_simulated_modals(self):
         # Modal footer must gate simulated disclaimer on modal.simulated, not !modal.live.
-        self.assertIn("modal.simulated?'Simulated demo data", self.app)
+        self.assertRegex(self.app, r"modal\.simulated\s*\?\s*['\"]Simulated demo data")
         self.assertIn("Local PCMCP controls. Nothing leaves this computer.", self.app)
         # Boss Inspect modal in SideQuest must pass live: true.
-        self.assertIn("openModal({ live: true, eyebrow: 'BOSS · REAL DATA'", self.game)
+        self.assertRegex(self.game, r"openModal\(\{\s*live:\s*true,\s*eyebrow:\s*['\"]BOSS · REAL DATA['\"]")
 
     def test_weekly_report_auto_save_defaults_off(self):
         # Both WeeklyReport and Settings must default P.weekly to false (opt-in).
-        self.assertIn("usePref(P.weekly, false)", self.app)
-        self.assertIn("usePref(P.weekly,false)", self.app)
-        self.assertNotIn("usePref(P.weekly, true)", self.app)
-        self.assertNotIn("usePref(P.weekly,true)", self.app)
+        self.assertGreaterEqual(len(re.findall(r"usePref\(\s*P\.weekly\s*,\s*false\s*\)", self.app)), 2)
+        self.assertIsNone(re.search(r"usePref\(\s*P\.weekly\s*,\s*true\s*\)", self.app))
 
     def test_bell_notifications_are_clickable_buttons(self):
-        m = re.search(r"function NotificationMenu\b.*?\n\}", self.app, re.S)
+        m = re.search(r"function NotificationMenu\b.*?\n\}(?:\n|\Z)", self.app, re.S)
         self.assertIsNotNone(m, "NotificationMenu component not found")
         body = m.group(0)
-        self.assertIn("<button type=\"button\" key={n.id}", body)
+        self.assertRegex(body, r'<button\s+type="button"\s+key=\{n\.id\}')
         self.assertIn("openModal(", body)
         self.assertIn("<EvidenceDetail", body)
         self.assertIn("close()", body)
 
     def test_privacy_cards_rendered_above_live_privacy_disclosure(self):
-        m = re.search(r"function PrivacyDashboard\b.*?\n\}", self.app, re.S)
+        m = re.search(r"function PrivacyDashboard\b.*?\n\}(?:\n|\Z)", self.app, re.S)
         self.assertIsNotNone(m, "PrivacyDashboard component not found")
         body = m.group(0)
         grid_pos = body.find('<div className="privacy-grid">')

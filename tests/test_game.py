@@ -1,7 +1,6 @@
 """Game layer tests: XP comes only from real configured accomplishments, never from presets,
 invented scales, stale readings or first healthy readings."""
 import json
-import math
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -497,7 +496,7 @@ class Increment13Case(GameCase):
 
 class GameApiCase(unittest.TestCase):
     def setUp(self):
-        import os, tempfile
+        import tempfile
         from pathlib import Path
         from pcmcp_swarm import config as config_mod
         from pcmcp_swarm.analytics import api

@@ -28,6 +28,23 @@ This is the canonical project structure. Start with task-relevant files below. O
 - Build tooling: Vite 8, TypeScript 5.7, and `@vitejs/plugin-react`
 - Formatting: oxfmt
 
+## Formatting & Pre-Commit Checks
+
+Run the exact formatting and pre-commit checks enforced by CI from the repository root:
+
+```bash
+pnpm --dir ui_src run format:check
+ruff check .
+pre-commit install
+pre-commit run --all-files
+```
+
+To format UI files in place, run:
+
+```bash
+pnpm --dir ui_src run format
+```
+
 ## Styling
 
 This project uses **Tailwind CSS v4** through the `@tailwindcss/vite` plugin configured in `vite.config.ts`. `src/index.css` imports Tailwind with `@import 'tailwindcss';`. Use Tailwind utility classes directly in JSX and put global CSS or Tailwind v4 theme customization in `src/index.css`. This scaffold does not need a Tailwind config file or PostCSS config.

@@ -35,3 +35,9 @@ include = ["pcmcp_swarm*"]
 [tool.setuptools.package-data]
 "pcmcp_swarm.analytics" = ["frontend/*.js", "frontend/*.mjs", "frontend/*.d.ts", "ui/*", "ui/assets/*"]
 "pcmcp_swarm.app" = ["bin/PCMCP", "bin/AppIcon.icns"]   # scripts/split_wheels.py keeps these in the Mac wheel only
+
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["F", "E9"]
