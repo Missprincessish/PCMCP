@@ -33,12 +33,16 @@ def _version():
 
 def _quit_app():
     """Quit a running PCMCP app (never launches it just to quit it)."""
+    if sys.platform != "darwin":
+        return
     subprocess.run(["osascript", "-e", f'if application id "{BUNDLE_ID}" is running then tell application id "{BUNDLE_ID}" to quit'],
                    capture_output=True, timeout=15)
 
 
 def _trash(path: Path):
     """Move to the Trash through Finder; the path goes in as an argument, never inside the script text."""
+    if sys.platform != "darwin":
+        return
     subprocess.run(["osascript", "-e", "on run argv", "-e", 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)',
                     "-e", "end run", str(path)], capture_output=True, timeout=30)
 
@@ -109,6 +113,9 @@ def install(dest: str | None = None, open_it: bool = True, port: int = 8765, out
 
 
 def remove(dest: str | None = None, out=print):
+    if sys.platform != "darwin":
+        out("The PCMCP app is for macOS; there is no desktop app to remove on this system.")
+        return
     app = app_path(dest)
     if not app.exists():
         out("No PCMCP app installed at " + str(app)); return
