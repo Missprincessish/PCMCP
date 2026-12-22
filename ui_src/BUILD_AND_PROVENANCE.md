@@ -1,15 +1,12 @@
 # Dashboard UI source (maintainable)
 
 This folder is the readable source of the shipped dashboard bundle (`pcmcp_swarm/analytics/ui/assets/index-<hash>.js`).
-Current bundle: index-2jlkFmB9.js (314.41 kB, 2026-11-29, increment 11; SideQuest real-data layer wired to the local game config
-and evaluator: Game Setup page (xp per level, quest rewards, Memory Hydra target, achievements, streak goal),
-real quest readings on full-width cards, boss health from configured targets only, honest "not set"/"not measured"
-states, real character health bar from CPU load, topbar XP/level/streak from the server evaluator).
+Current bundle: index-roXsSieX.js (361.78 kB, PCMCP 1.5.2; responsive collapsible shell, accessible dialogs and
+switches, semantic contrast tokens, and dashboard visual/layout/UX fixes on top of 1.5.0).
 Rebuilt byte-exact with the pinned toolchain below. The CSS is rebuilt from the same source with the same pinned
-toolchain (index-B7OgXR_o.css, 103.99 kB; only a toolchain-generated margin-trim token differs from the export-era
-build). Only the referenced CSS ships in ui/assets.
-Previous bundle: index-drlZCxUM.js (301.40 kB, 2026-11-29; watch controls, rules UI, notifications producer wiring,
-live overview strip, first-report display, reporting history, live custom-dashboard widgets).
+toolchain (index-BM_pjUbW.css, 131.39 kB). Only the referenced CSS ships in ui/assets.
+Previous bundles: index-oa0uTS6-.js / index-ChQYKePI.css (1.5.0); index-4xPyBKeH.js / index-CrZOgRJO.css (1.4.1); index-2jlkFmB9.js (314.41 kB, 2026-11-29, increment 11) /
+index-B7OgXR_o.css (103.99 kB); index-drlZCxUM.js (301.40 kB, 2026-11-29).
 Base: Angie's Figma Make export "PCMCP Analytics RPG3" plus the PCMCP additions in `src/pcmcp/` and the small marked
 edits in `src/App.tsx` (live-data hook, LIVE/DEMO labels, connection cards, Privacy page reporting card,
 nav active-state fix, live-data activity feed).

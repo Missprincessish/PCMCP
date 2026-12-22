@@ -21,7 +21,7 @@ class H(BaseHTTPRequestHandler):
 class T(unittest.TestCase):
     def test_wire(self):
         srv = HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
-        R.DESTINATION = {"host": "http://127.0.0.1:%d" % srv.server_port, "token": "phc_TESTONLY"}
+        R.DESTINATION = {"host": f"http://127.0.0.1:{srv.server_port:d}", "token": "phc_TESTONLY"}
         try:
             d = Path(tempfile.mkdtemp()); (d / "analytics").mkdir(); p = {"analytics": d / "analytics"}
             R.acknowledge(p, "on"); R.record(p, "mcp_tool", True)

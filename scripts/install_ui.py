@@ -55,7 +55,7 @@ def _load_expected_bundle(dist: Path):
     css = css_files[0]
     js_data = js.read_bytes()
     css_data = css.read_bytes()
-    name = "index-%s.js" % base64.urlsafe_b64encode(hashlib.sha256(js_data).digest())[:8].decode().replace("_", "x")
+    name = f"index-{base64.urlsafe_b64encode(hashlib.sha256(js_data).digest())[:8].decode().replace('_', 'x')}.js"
 
     html, n = re.subn(
         r"/assets/index-[A-Za-z0-9_-]+\.js",

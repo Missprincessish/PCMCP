@@ -9,8 +9,66 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ui_src/pnpm-lock.yaml
+      - name: Run unit tests and selftests
+        env:
+          PCMCP_NO_REAL_REPORTS: "1"
+        run: |
+          python3 -m unittest discover -s tests -p "test_*.py"
+          python3 -m pcmcp_swarm.selftest
+          python3 -m pcmcp_swarm.mcp_http_selftest
+          python3 -m pcmcp_swarm.analytics.selftest
+          python3 -m pcmcp_swarm.analytics.frontend_check
+      - name: Install dashboard dependencies
+        working-directory: ui_src
+        run: pnpm install --frozen-lockfile
+      - name: Verify committed UI bundle matches ui_src
+        run: python3 scripts/install_ui.py --check
+      - name: Verify UI bundle provenance
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          ui = Path("pcmcp_swarm/analytics/ui")
+          assets = sorted(p.name for p in (ui / "assets").glob("index-*.*"))
+          js = [a for a in assets if a.endswith(".js")]
+          css = [a for a in assets if a.endswith(".css")]
+          assert len(js) == 1 and len(css) == 1, f"Expected 1 JS and 1 CSS asset, found {assets}"
+
+          html = (ui / "index.html").read_text(encoding="utf-8")
+          for asset in (js[0], css[0]):
+              assert f"/assets/{asset}" in html, f"{asset} not referenced in {ui / 'index.html'}"
+
+          prov = Path("ui_src/BUILD_AND_PROVENANCE.md").read_text(encoding="utf-8")
+          assert re.search(rf"^Current bundle:\s*{re.escape(js[0])}\b", prov, re.M), (
+              f"ui_src/BUILD_AND_PROVENANCE.md Current bundle line does not name {js[0]}"
+          )
+          assert css[0] in prov, f"ui_src/BUILD_AND_PROVENANCE.md does not name {css[0]}"
+          print(f"UI provenance OK: {js[0]}, {css[0]}")
+          PY
+
   build-macos-app:
+    needs: verify
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - name: Compile universal macOS app shell
@@ -42,13 +100,11 @@ jobs:
             ${{ runner.temp }}/macos-app-staging/SHA256SUMS
           if-no-files-found: error
 
-  publish:
-    needs: build-macos-app
+  build:
+    needs: [verify, build-macos-app]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@v4
       - name: Download universal macOS app artifact
@@ -64,33 +120,61 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run selftest before publishing
+      - name: Build and validate distributions
+        run: |
+          python3 -m pip install --upgrade build twine
+          python3 -m build --sdist --wheel   # both from the source tree, so the wheel keeps the Mac app
+          python3 scripts/split_wheels.py dist
+          ls -la dist
+          twine check --strict dist/*
+      - name: Smoke-test wheels in clean virtualenv
         env:
           PCMCP_NO_REAL_REPORTS: "1"
         run: |
-          python3 -m pcmcp_swarm.selftest
-          python3 -m pcmcp_swarm.mcp_http_selftest
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12.23.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: ui_src/pnpm-lock.yaml
-      - name: Install dashboard dependencies
-        working-directory: ui_src
-        run: pnpm install --frozen-lockfile
-      - name: Verify committed UI bundle matches ui_src
-        run: python3 scripts/install_ui.py --check
-      - name: Build package
-        run: |
-          python3 -m pip install --upgrade build
-          python3 -m build --sdist --wheel   # both from the source tree, so the wheel keeps the Mac app
-      - name: Mac app only in the Mac download
-        run: |
-          python3 scripts/split_wheels.py dist
-          ls -la dist
+          python3 -m venv /tmp/pcmcp-wheel-smoke
+          /tmp/pcmcp-wheel-smoke/bin/pip install --no-deps dist/pcmcp-*-py3-none-any.whl
+          (
+            cd /tmp
+            /tmp/pcmcp-wheel-smoke/bin/pcmcp --help >/dev/null
+            /tmp/pcmcp-wheel-smoke/bin/pcmcp-swarm --help >/dev/null
+            /tmp/pcmcp-wheel-smoke/bin/python - <<'PY'
+          from pathlib import Path
+          import pcmcp_swarm
+
+          pkg = Path(pcmcp_swarm.__file__).resolve().parent
+          assert "pcmcp-wheel-smoke" in str(pkg), f"Imported from unexpected path: {pkg}"
+          ui = pkg / "analytics" / "ui"
+          assert (ui / "index.html").is_file(), f"Missing {ui / 'index.html'}"
+          assets = ui / "assets"
+          assert assets.is_dir(), f"Missing {assets}"
+          js = list(assets.glob("index-*.js"))
+          css = list(assets.glob("index-*.css"))
+          assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in wheel: {list(assets.iterdir())}"
+          app_bin = pkg / "app" / "bin"
+          assert not app_bin.exists(), f"Unexpected Mac app binaries in py3-none-any wheel: {list(app_bin.iterdir())}"
+          print(f"Slim wheel smoke test OK: {pkg} ({js[0].name}, {css[0].name})")
+          PY
+          )
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          mac_wheels = sorted(Path("dist").glob("pcmcp-*-py3-none-macosx_12_0_universal2.whl"))
+          assert len(mac_wheels) == 1, f"Expected 1 macOS wheel in dist/, found {[p.name for p in mac_wheels]}"
+          with zipfile.ZipFile(mac_wheels[0]) as zf:
+              names = set(zf.namelist())
+              assert "pcmcp_swarm/analytics/ui/index.html" in names, "Missing UI index.html in macOS wheel"
+              js = [n for n in names if n.startswith("pcmcp_swarm/analytics/ui/assets/index-") and n.endswith(".js")]
+              css = [n for n in names if n.startswith("pcmcp_swarm/analytics/ui/assets/index-") and n.endswith(".css")]
+              assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in macOS wheel: {js + css}"
+              assert "pcmcp_swarm/app/bin/PCMCP" in names, "Missing pcmcp_swarm/app/bin/PCMCP in macOS wheel"
+              assert "pcmcp_swarm/app/bin/AppIcon.icns" in names, "Missing pcmcp_swarm/app/bin/AppIcon.icns in macOS wheel"
+              assert "pcmcp_swarm/app/bin/SHA256SUMS" not in names, "Unexpected SHA256SUMS in macOS wheel"
+              mode = (zf.getinfo("pcmcp_swarm/app/bin/PCMCP").external_attr >> 16) & 0o777
+              assert mode == 0o755, f"Expected 0755 permissions on PCMCP binary, got {oct(mode)}"
+          print(f"macOS wheel verification OK: {mac_wheels[0].name}")
+          PY
+          rm -rf /tmp/pcmcp-wheel-smoke
       - name: Generate distribution checksums
         run: |
           mkdir -p "${{ runner.temp }}/release-checksums"
@@ -102,6 +186,26 @@ jobs:
           name: pypi-dist-checksums
           path: ${{ runner.temp }}/release-checksums/SHA256SUMS.txt
           if-no-files-found: error
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-${{ github.run_id }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-${{ github.run_id }}
+          path: dist/
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:

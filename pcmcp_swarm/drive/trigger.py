@@ -445,7 +445,7 @@ class Watcher:
             if at:
                 try:
                     t0 = _dt.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
-                    age_txt = f"{max(0, int((time.time() - t0.timestamp())))} s ago"
+                    age_txt = f"{max(0, int(time.time() - t0.timestamp()))} s ago"
                 except ValueError:
                     age_txt = "time not recorded (unparseable stamp)"
             last_txt = f"{last.get('command')} {last.get('arg') or ''}".strip() + f" (text #{last.get('rowid')})"
@@ -751,7 +751,7 @@ class Watcher:
 def _current_cli_module() -> str:
     spec = getattr(sys.modules.get("__main__"), "__spec__", None)
     name = spec.name if spec else "pcmcp_swarm"
-    return name[: -len(".__main__")] if name.endswith(".__main__") else name
+    return name.removesuffix(".__main__")
 
 
 def watch(w: Watcher, once: bool = False) -> None:

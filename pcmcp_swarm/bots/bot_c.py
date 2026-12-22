@@ -52,5 +52,9 @@ def undo_delete(order, mode):
     return {"status": "done", "dst": str(p), "files": [file_rec("restored", p, None, sha256_file(p))]}
 
 
+HANDLERS = {"delete": delete}
+UNDO_HANDLERS = {"delete": undo_delete}
+
+
 if __name__ == "__main__":
-    run(LETTER, {"delete": delete}, {"delete": undo_delete})
+    run(LETTER, HANDLERS, UNDO_HANDLERS)
