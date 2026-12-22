@@ -212,7 +212,6 @@ export function RealGameSetup({ notify }: { notify: (s: string) => void }) {
     if (min != null && n < min) { notify(`${label} must be at least ${min}. Nothing was saved.`); return null }
     return n
   }
-  const inp: React.CSSProperties = { width: '100%', padding: '8px 10px', margin: '4px 0 10px', background: '#101611', border: '1px solid #2c3a2e', color: '#d8ffe0', borderRadius: 6 }
   const achievements: any[] = cfg.achievements || []
   const saveAch = async () => {
     const th = needNumber('Threshold', ach.threshold); if (th == null) return
@@ -226,11 +225,11 @@ export function RealGameSetup({ notify }: { notify: (s: string) => void }) {
   return <GamePage eyebrow="GAME SETUP · YOUR NUMBERS" title="Set your numbers" sub="Nothing here is preset except your own Storage Goblin example (250 XP). Everything you type is stored on your computer. A bar, level or achievement only moves when real readings and a rule or target you set back it.">
     <div style={{ display: 'grid', gap: 18, maxWidth: 680 }}>
       <section><h3>XP and levels</h3>
-        <label>XP per level (current: {cfg.xp_per_level ?? 'not set'})</label><input style={inp} value={xpLevel} onChange={e => setXpLevel(e.target.value)} placeholder="e.g. 600" inputMode="numeric" />
+        <label>XP per level (current: {cfg.xp_per_level ?? 'not set'})</label><input className="game-setup-field" value={xpLevel} onChange={e => setXpLevel(e.target.value)} placeholder="e.g. 600" inputMode="numeric" />
         <button className="game-primary" onClick={() => { const n = needNumber('XP per level', xpLevel, 1); if (n != null) save({ xp_per_level: n }, 'XP per level') }}>SAVE</button></section>
       <section><h3>Quest rewards (XP when a quest really completes)</h3>
         <p>A quest completes only when its watch rule alert fires and then clears on a fresh reading.</p>
-        {(g?.quests || []).filter((q: any) => q.completable).map((q: any) => <div key={q.id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span style={{ flex: 1 }}>Watch: {q.id}</span><input style={{ ...inp, width: 110, margin: 0 }} defaultValue={cfg.quest_rewards?.[q.id] ?? ''} placeholder="not set" inputMode="numeric" onBlur={e => {
+        {(g?.quests || []).filter((q: any) => q.completable).map((q: any) => <div key={q.id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span style={{ flex: 1 }}>Watch: {q.id}</span><input className="game-setup-field game-setup-field--compact" defaultValue={cfg.quest_rewards?.[q.id] ?? ''} placeholder="not set" inputMode="numeric" onBlur={e => {
           const v = e.target.value.trim(); if (v === String(cfg.quest_rewards?.[q.id] ?? '')) return
           const rest = { ...(cfg.quest_rewards || {}) }; delete rest[q.id]
           if (v === '') { save({ quest_rewards: rest }, 'Quest reward cleared'); return }
@@ -243,9 +242,9 @@ export function RealGameSetup({ notify }: { notify: (s: string) => void }) {
           return <div key={b.name} style={{ marginBottom: 14, borderTop: '1px solid #2c3a2e', paddingTop: 8 }}>
             <b>{b.name}</b> <small>{b.problem}</small>
             <div><small>{cur ? `Current: ${cur.connection} / ${cur.metric}, ${dirWord(cur.direction)} ${cur.target}` : 'No target set'}</small>{cur && g?.bosses?.find((x: any) => x.name === b.name)?.dims && Object.keys(g.bosses.find((x: any) => x.name === b.name).dims).length > 0 && <div><small>Pinned to: {JSON.stringify(g.bosses.find((x: any) => x.name === b.name).dims)}</small></div>}</div>
-            <select style={inp} value={d.src} onChange={e => set({ src: e.target.value })}><option value="">Pick a real source and metric</option>{sources.map(x => <option key={x.key} value={x.key}>{x.connection} / {x.metric}</option>)}</select>
-            <div style={{ display: 'flex', gap: 8 }}><select style={inp} value={d.direction} onChange={e => set({ direction: e.target.value })}><option value="max">good when at or below</option><option value="min">good when at or above</option></select>
-              <input style={inp} value={d.target} onChange={e => set({ target: e.target.value })} placeholder="Target number" inputMode="numeric" /></div>
+            <select className="game-setup-field" value={d.src} onChange={e => set({ src: e.target.value })}><option value="">Pick a real source and metric</option>{sources.map(x => <option key={x.key} value={x.key}>{x.connection} / {x.metric}</option>)}</select>
+            <div style={{ display: 'flex', gap: 8 }}><select className="game-setup-field" value={d.direction} onChange={e => set({ direction: e.target.value })}><option value="max">good when at or below</option><option value="min">good when at or above</option></select>
+              <input className="game-setup-field" value={d.target} onChange={e => set({ target: e.target.value })} placeholder="Target number" inputMode="numeric" /></div>
             <button className="game-primary" onClick={() => {
               if (!d.src) { notify('Pick a source and metric first. Nothing was saved.'); return }
               const t = needNumber(`${b.name} target`, d.target); if (t == null) return
@@ -259,20 +258,20 @@ export function RealGameSetup({ notify }: { notify: (s: string) => void }) {
           <button onClick={() => setAch({ id: a.id, name: a.name, src: `${a.connection}|${a.metric}`, threshold: String(a.threshold), reward_xp: String(a.reward_xp), direction: a.direction })}>EDIT</button>
           <button onClick={() => save({ achievements: achievements.filter(x => x.id !== a.id) }, 'Achievement removed')}>REMOVE</button></div>)}
         <h4>{ach.id ? 'Edit achievement (earned state restarts when its criteria change)' : 'Add an achievement'}</h4>
-        <input style={inp} value={ach.name} onChange={e => setAch({ ...ach, name: e.target.value })} placeholder="Name, e.g. 5,000 downloads" />
-        <select style={inp} value={ach.src} onChange={e => setAch({ ...ach, src: e.target.value })}><option value="">Pick a real source and metric</option>{sources.map(x => <option key={x.key} value={x.key}>{x.connection} / {x.metric}</option>)}</select>
-        <div style={{ display: 'flex', gap: 8 }}><input style={inp} value={ach.threshold} onChange={e => setAch({ ...ach, threshold: e.target.value })} placeholder="Threshold, e.g. 5000" inputMode="numeric" /><input style={inp} value={ach.reward_xp} onChange={e => setAch({ ...ach, reward_xp: e.target.value })} placeholder="XP reward" inputMode="numeric" />
-          <select style={inp} value={ach.direction} onChange={e => setAch({ ...ach, direction: e.target.value })}><option value="min">at or above</option><option value="max">at or below</option></select></div>
+        <input className="game-setup-field" value={ach.name} onChange={e => setAch({ ...ach, name: e.target.value })} placeholder="Name, e.g. 5,000 downloads" />
+        <select className="game-setup-field" value={ach.src} onChange={e => setAch({ ...ach, src: e.target.value })}><option value="">Pick a real source and metric</option>{sources.map(x => <option key={x.key} value={x.key}>{x.connection} / {x.metric}</option>)}</select>
+        <div style={{ display: 'flex', gap: 8 }}><input className="game-setup-field" value={ach.threshold} onChange={e => setAch({ ...ach, threshold: e.target.value })} placeholder="Threshold, e.g. 5000" inputMode="numeric" /><input className="game-setup-field" value={ach.reward_xp} onChange={e => setAch({ ...ach, reward_xp: e.target.value })} placeholder="XP reward" inputMode="numeric" />
+          <select className="game-setup-field" value={ach.direction} onChange={e => setAch({ ...ach, direction: e.target.value })}><option value="min">at or above</option><option value="max">at or below</option></select></div>
         <button className="game-primary" onClick={saveAch}>{ach.id ? 'SAVE EDIT' : 'ADD'}</button>{ach.id && <button style={{ marginLeft: 8 }} onClick={() => setAch(blank)}>CANCEL</button>}</section>
       <section><h3>Streak goal</h3>
         <label>Days in a row with a real completed quest, boss or achievement (current goal: {cfg.streak_goal_days ?? 'not set'})</label>
-        <input style={inp} value={streakGoal} onChange={e => setStreakGoal(e.target.value)} placeholder="e.g. 7" inputMode="numeric" />
+        <input className="game-setup-field" value={streakGoal} onChange={e => setStreakGoal(e.target.value)} placeholder="e.g. 7" inputMode="numeric" />
         <button className="game-primary" onClick={() => { const n = needNumber('Streak goal', streakGoal, 1); if (n != null) save({ streak_goal_days: n }, 'Streak goal') }}>SAVE</button></section>
       <section><h3>Character health scale</h3>
         <label>CPU load (1-minute) that counts as 0% health (current: {cfg.health_cpu_load_max ?? 'not set: health stays unavailable'})</label>
-        <input style={inp} value={healthMax} onChange={e => setHealthMax(e.target.value)} placeholder="e.g. 8" inputMode="decimal" />
+        <input className="game-setup-field" value={healthMax} onChange={e => setHealthMax(e.target.value)} placeholder="e.g. 8" inputMode="decimal" />
         <label>Source for the health bar (current: {cfg.health_connection ?? 'automatic: the first live CPU source'})</label>
-        <select style={inp} value={healthSrc} onChange={e => setHealthSrc(e.target.value)}><option value="">Automatic</option>{sources.filter(x => x.metric === 'cpu.load_1m').map(x => <option key={x.connection} value={x.connection}>{x.connection}</option>)}</select>
+        <select className="game-setup-field" value={healthSrc} onChange={e => setHealthSrc(e.target.value)}><option value="">Automatic</option>{sources.filter(x => x.metric === 'cpu.load_1m').map(x => <option key={x.connection} value={x.connection}>{x.connection}</option>)}</select>
         <button className="game-primary" onClick={() => { const n = needNumber('Health scale', healthMax, 0.01); if (n != null) save({ health_cpu_load_max: n, health_connection: healthSrc || null }, 'Health scale') }}>SAVE</button></section>
     </div></GamePage>
 }
