@@ -32,6 +32,9 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      - name: Verify committed UI bundle matches ui_src build
+        run: python3 scripts/install_ui.py --check --no-build
+
       - name: Resolve locked Playwright version
         id: playwright-version
         run: echo "version=$(node -p "require('./ui_src/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
