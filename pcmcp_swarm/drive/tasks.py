@@ -1,19 +1,21 @@
 """Named read-only terminal tasks for text triggers.
 
-SAFETY: a task is a FIXED argv from text-tasks.json (in the repo). Nothing from a text is passed to it; there
-is no shell. Every task must use a program on READ_ONLY below, with arguments that keep it read-only; any
-other task is refused when the list is loaded. To add a task, add it to text-tasks.json (and, for a new
-program, to READ_ONLY here after checking it cannot write).
+SAFETY: a task is a FIXED argv from text-tasks.json (user config or bundled defaults). Nothing from a text is
+passed to it; there is no shell. Every task must use a program on READ_ONLY below, with arguments that keep it
+read-only; any other task is refused when the list is loaded. To add a task, add it to ~/.pcmcp/text-tasks.json
+(and, for a new program, to READ_ONLY here after checking it cannot write).
 """
 from __future__ import annotations
 
+import importlib.resources
+import json
 import re
 import subprocess
 from pathlib import Path
 
 from ..util import read_json
 
-TASKS_FILE = Path(__file__).resolve().parents[2] / "text-tasks.json"
+TASKS_FILE = Path.home() / ".pcmcp" / "text-tasks.json"
 
 # program -> rule for its arguments. "any" = the program has no write/delete mode at all.
 # A list = the first argument must be one of these (read-only sub-commands).
@@ -43,8 +45,18 @@ def check_task(t: dict) -> str | None:
     return None
 
 
-def load(path: Path = TASKS_FILE) -> dict:
-    data = read_json(path) or {}
+def _load_bundled_defaults() -> dict:
+    raw = importlib.resources.files("pcmcp_swarm.drive").joinpath("defaults", "text-tasks.json").read_text(encoding="utf-8")
+    data = json.loads(raw)
+    return data if isinstance(data, dict) else {}
+
+
+def load(path: Path | str | None = None) -> dict:
+    p = Path(path).expanduser() if path is not None else TASKS_FILE
+    if p.exists():
+        data = read_json(p) or {}
+    else:
+        data = _load_bundled_defaults()
     out, problems = {}, []
     for t in data.get("tasks", []):
         err = check_task(t)
