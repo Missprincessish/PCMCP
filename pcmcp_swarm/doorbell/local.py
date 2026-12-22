@@ -62,8 +62,22 @@ class LocalHttp(DoorbellChannel):
                     self.send_response(404)
                     self.end_headers()
                     return
-                n = min(int(self.headers.get("Content-Length") or 0), MAX_RING_BYTES)
-                text = self.rfile.read(n).decode("utf-8", "replace")
+                raw_len = self.headers.get("Content-Length")
+                if raw_len is None:
+                    length = 0
+                else:
+                    try:
+                        length = int(raw_len.strip())
+                    except ValueError:
+                        self.send_response(400)
+                        self.end_headers()
+                        return
+                    if length < 0:
+                        self.send_response(400)
+                        self.end_headers()
+                        return
+                n = min(length, MAX_RING_BYTES)
+                text = self.rfile.read(n).decode("utf-8", "replace") if n else ""
                 try:
                     q.put_nowait({"channel": "local_http", "sender": self.client_address[0], "text": text, "ref": "http"})
                 except queue.Full:
@@ -75,7 +89,8 @@ class LocalHttp(DoorbellChannel):
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", int(cfg["doorbell"]["local_http"]["port"])), H)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
 
     def poll(self):
         rings = []
@@ -84,4 +99,8 @@ class LocalHttp(DoorbellChannel):
         return rings
 
     def close(self):
-        self.server.shutdown()
+        try:
+            self.server.shutdown()
+        finally:
+            self.server.server_close()
+            self._thread.join(timeout=2.0)
