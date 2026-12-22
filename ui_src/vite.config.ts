@@ -38,7 +38,10 @@ react(),
       port: parseInt(process.env.PORT || '8443'),
       strictPort: true,
       fs: {
-        allow: [path.resolve(__dirname, '..')],
+        allow: [
+          path.resolve(__dirname),
+          path.resolve(__dirname, '../pcmcp_swarm/analytics/frontend'),
+        ],
       },
       // Tool files are separate from application source and must not trigger preview updates.
       watch: {

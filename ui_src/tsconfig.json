@@ -9,7 +9,7 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
-      "@pcmcp-client": ["./src/pcmcp/pcmcp-client.d.ts"]
+      "@pcmcp-client": ["../pcmcp_swarm/analytics/frontend/pcmcp-client"]
     },
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
