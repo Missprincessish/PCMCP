@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.3 - 2026-12-17
+## Unreleased
 Smaller download on Linux and Windows.
 - The Mac app (the PCMCP program and its icon, about 1.5 MB) now comes only in the Mac download. pip picks the right one by itself, for new installs and for "Update now".
 - The source download on PyPI no longer carries the Mac app either, and the app's source code and build script are no longer installed at all (they stay in the GitHub repo).
