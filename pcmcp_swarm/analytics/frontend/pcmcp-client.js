@@ -3,26 +3,63 @@
 // Nothing here ever sees a password or API key: keys are typed on a page served by the local server.
 
 export class PcmcpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, opts = {}) {
+    super(message);
+    this.status = status;
+    if (opts.timedOut) this.timedOut = true;
+    if (opts.aborted) this.aborted = true;
+  }
 }
 
 export class PcmcpClient {
-  constructor({ api = "http://127.0.0.1:8765", storage = null, fetchImpl = null } = {}) {
+  constructor({ api = "http://127.0.0.1:8765", storage = null, fetchImpl = null, timeoutMs = 8000, healthTimeoutMs = 3000 } = {}) {
     this.api = api.replace(/\/$/, "");
     this.token = null; this.manage = false;
     this.storage = storage;                  // optional sessionStorage-like object; stores the session token only
     this._fetch = fetchImpl || ((...a) => fetch(...a));
+    this.timeoutMs = timeoutMs;
+    this.healthTimeoutMs = healthTimeoutMs;
+    this.lastHealthStatus = 0;
     const saved = storage && storage.getItem("pcmcp.session");
     if (saved) { try { const s = JSON.parse(saved); this.token = s.token; this.manage = !!s.manage; this.api = s.api || this.api; } catch (_) {} }
   }
 
   get paired() { return !!this.token; }
 
+  _withTimeout(timeoutMs, externalSignal = null) {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    let onAbort = null;
+    if (externalSignal) {
+      if (externalSignal.aborted) ctrl.abort(externalSignal.reason);
+      else {
+        onAbort = () => ctrl.abort(externalSignal.reason);
+        externalSignal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+    const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs) : null;
+    const cleanup = () => {
+      if (timer !== null) clearTimeout(timer);
+      if (externalSignal && onAbort) externalSignal.removeEventListener("abort", onAbort);
+    };
+    return { signal: ctrl.signal, isTimedOut: () => timedOut, cleanup };
+  }
+
   // Is a PCMCP server running locally at all? (never throws)
-  async available() {
-    // Any HTTP answer means a server is there (old PCMCPs answer 401 without a token). Only a network failure means "not running".
-    try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.status > 0; }
-    catch (_) { return false; }
+  async available(opts = {}) {
+    // Any HTTP answer (status > 0) means a server is reachable. Only network errors or timeouts mean "not running".
+    const timeoutMs = opts.timeoutMs ?? this.healthTimeoutMs;
+    const { signal, cleanup } = this._withTimeout(timeoutMs, opts.signal || null);
+    try {
+      const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback", signal });
+      this.lastHealthStatus = r.status || 0;
+      return r.status > 0;
+    } catch (_) {
+      this.lastHealthStatus = 0;
+      return false;
+    } finally {
+      cleanup();
+    }
   }
 
   // Step 1 of "Add Connection": the owner clicks Allow on a page served by their own PCMCP. Call from a click handler
@@ -49,42 +86,70 @@ export class PcmcpClient {
 
   unpair() { this.token = null; this.manage = false; if (this.storage) this.storage.removeItem("pcmcp.session"); }
 
-  async _req(method, path, body) {
+  async _req(method, path, body, opts = {}) {
     if (!this.token) throw new PcmcpError(401, "not paired with PCMCP yet");
+    const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
+    const externalSignal = opts.signal || null;
+    const { signal, isTimedOut, cleanup } = this._withTimeout(timeoutMs, externalSignal);
     let r;
+    let j = null;
     try {
-      r = await this._fetch(this.api + path, { method, targetAddressSpace: "loopback",
-        headers: { Authorization: "Bearer " + this.token, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
-        body: body !== undefined ? JSON.stringify(body) : undefined });
-    } catch (e) { throw new PcmcpError(0, "cannot reach PCMCP on this computer (is it running? is the browser blocking local access?)"); }
-    let j = null; try { j = await r.json(); } catch (_) {}
+      try {
+        r = await this._fetch(this.api + path, { method, targetAddressSpace: "loopback", signal,
+          headers: { Authorization: "Bearer " + this.token, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+          body: body !== undefined ? JSON.stringify(body) : undefined });
+      } catch (e) {
+        if (isTimedOut()) throw new PcmcpError(0, "request timed out", { timedOut: true });
+        if (externalSignal && externalSignal.aborted) throw new PcmcpError(0, "request aborted", { aborted: true });
+        throw new PcmcpError(0, "cannot reach PCMCP on this computer (is it running? is the browser blocking local access?)");
+      }
+      try { j = await r.json(); } catch (_) {
+        if (isTimedOut()) throw new PcmcpError(0, "request timed out", { timedOut: true });
+        if (externalSignal && externalSignal.aborted) throw new PcmcpError(0, "request aborted", { aborted: true });
+      }
+    } finally {
+      cleanup();
+    }
     if (r.status === 401) this.unpair();
     if (!r.ok) throw new PcmcpError(r.status, (j && j.error) || `HTTP ${r.status}`);
     return j;
   }
 
   // reads
-  connectors()                        { return this._req("GET", "/v1/connectors"); }       // {connectors:[{type,title,auth,available}], mcp_presets}
-  connections()                       { return this._req("GET", "/v1/connections"); }      // {connections:[{id,type,label,metrics,has_secret,last_collected,last_status,...}]}
-  availableMetrics(id)                { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/metrics`); }
-  summary(connection)                 { return this._req("GET", "/v1/summary" + (connection ? `?connection=${encodeURIComponent(connection)}` : "")); }
-  update() { return this._req("GET", "/v1/update"); }
-  saveReport(report) { return this._req("POST", "/v1/reports/save", { report }); }
-  applyUpdate() { return this._req("POST", "/v1/update/apply", {}); }
-  async health() { try { const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback" }); return r.ok ? await r.json() : null } catch (_) { return null } }
-  history(connection, metric, limit = 100) { return this._req("GET", `/v1/history?connection=${encodeURIComponent(connection)}&metric=${encodeURIComponent(metric)}&limit=${limit}`); }
-  changes({ source, limit = 50 } = {}) { return this._req("GET", `/v1/changes?limit=${limit}` + (source ? `&source=${encodeURIComponent(source)}` : "")); }
-  sources()                           { return this._req("GET", "/v1/sources"); }
-  rules()                             { return this._req("GET", "/v1/rules"); }
-  receipts(limit = 50)                { return this._req("GET", `/v1/receipts?limit=${limit}`); }
-  privacy()                           { return this._req("GET", "/v1/privacy"); }
-  reporting()                         { return this._req("GET", "/v1/reporting"); }
+  connectors(opts)                    { return this._req("GET", "/v1/connectors", undefined, opts); }       // {connectors:[{type,title,auth,available}], mcp_presets}
+  connections(opts)                   { return this._req("GET", "/v1/connections", undefined, opts); }      // {connections:[{id,type,label,metrics,has_secret,last_collected,last_status,...}]}
+  availableMetrics(id, opts)          { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/metrics`, undefined, opts); }
+  summary(connection, opts)           { return this._req("GET", "/v1/summary" + (connection ? `?connection=${encodeURIComponent(connection)}` : ""), undefined, opts); }
+  update(opts)                        { return this._req("GET", "/v1/update", undefined, opts); }
+  saveReport(report)                  { return this._req("POST", "/v1/reports/save", { report }); }
+  applyUpdate()                       { return this._req("POST", "/v1/update/apply", {}); }
+  async health(opts = {}) {
+    const timeoutMs = opts.timeoutMs ?? this.healthTimeoutMs;
+    const { signal, cleanup } = this._withTimeout(timeoutMs, opts.signal || null);
+    try {
+      const r = await this._fetch(this.api + "/v1/health", { targetAddressSpace: "loopback", signal });
+      this.lastHealthStatus = r.status || 0;
+      return r.ok ? await r.json() : null;
+    } catch (_) {
+      this.lastHealthStatus = 0;
+      return null;
+    } finally {
+      cleanup();
+    }
+  }
+  history(connection, metric, limit = 100, opts) { return this._req("GET", `/v1/history?connection=${encodeURIComponent(connection)}&metric=${encodeURIComponent(metric)}&limit=${limit}`, undefined, opts); }
+  changes({ source, limit = 50, signal, timeoutMs } = {}) { return this._req("GET", `/v1/changes?limit=${limit}` + (source ? `&source=${encodeURIComponent(source)}` : ""), undefined, { signal, timeoutMs }); }
+  sources(opts)                       { return this._req("GET", "/v1/sources", undefined, opts); }
+  rules(opts)                         { return this._req("GET", "/v1/rules", undefined, opts); }
+  receipts(limit = 50, opts)          { return this._req("GET", `/v1/receipts?limit=${limit}`, undefined, opts); }
+  privacy(opts)                       { return this._req("GET", "/v1/privacy", undefined, opts); }
+  reporting(opts)                     { return this._req("GET", "/v1/reporting", undefined, opts); }
   setReporting(choice)                { return this._req("POST", "/v1/reporting", { choice }); }
-  downloadsTotal()                    { return this._req("GET", "/v1/downloads/total"); }
-  notifications(limit = 20)           { return this._req("GET", `/v1/notifications?limit=${limit}`); }
-  reportingHistory(limit = 50)        { return this._req("GET", `/v1/reporting/history?limit=${limit}`); }
-  states(id)                          { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/states`); }
-  game()                              { return this._req("GET", "/v1/game"); }
+  downloadsTotal(opts)                { return this._req("GET", "/v1/downloads/total", undefined, opts); }
+  notifications(limit = 20, opts)     { return this._req("GET", `/v1/notifications?limit=${limit}`, undefined, opts); }
+  reportingHistory(limit = 50, opts)  { return this._req("GET", `/v1/reporting/history?limit=${limit}`, undefined, opts); }
+  states(id, opts)                    { return this._req("GET", `/v1/connections/${encodeURIComponent(id)}/states`, undefined, opts); }
+  game(opts)                          { return this._req("GET", "/v1/game", undefined, opts); }
   saveGameConfig(cfg)                 { return this._req("POST", "/v1/game/config", cfg); }
 
   // Add Connection flow (needs a session approved with manage, and the server started with --allow-manage)
