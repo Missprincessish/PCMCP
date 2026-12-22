@@ -2,12 +2,12 @@
 
 Offline (default): a local fake Drive with injected rate limits.
     python3 -m pcmcp_swarm.drive.selftest            [--keep]
-Live: a copy-first test folder in Angie's real Drive (after `drive auth`). Never touches anything else.
+Live: a copy-first test folder in a real Drive (after `drive auth`). Never touches anything else.
     python3 -m pcmcp_swarm.drive.selftest --live --root <testFolderId>
 
 NOTE: `sample_plan()` below is TEST FIXTURE code. It writes a deterministic sample plan by file
 extension so the machinery can be exercised. It is not a classifier and the swarm never uses it;
-the real plan is written by Instinct.
+the real plan is written by an agent.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def check(name, cond, detail=""):
 
 def cli(env, cfg, *args, expect=0, background=False):
     USED_COMMANDS.add(" ".join(a for a in args[:2] if not a.startswith("-")) if args[0] == "drive" else args[0])
-    cmd = [sys.executable, "-m", ENTRY, "--config", str(cfg), *args, "--issued-by", "Instinct"]
+    cmd = [sys.executable, "-m", ENTRY, "--config", str(cfg), *args, "--issued-by", "agent"]
     if background:
         return subprocess.Popen(cmd, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     r = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=900)
@@ -47,7 +47,7 @@ def cli(env, cfg, *args, expect=0, background=False):
 
 def approve_tty(env, cfg, prefix, pf, rn, passphrase="selftest-owner-pass", issuer=None):
     """Drive `drive approve` through a real pseudo-terminal. ssh-keygen gets the owner passphrase from a
-    test-only SSH_ASKPASS helper (standing in for Angie typing it)."""
+    test-only SSH_ASKPASS helper (standing in for the owner typing it)."""
     import pty
     USED_COMMANDS.add("drive approve")
     ask = Path(env["PCMCP_TEST_TMP"]) / "askpass.sh"
@@ -66,7 +66,7 @@ def approve_tty(env, cfg, prefix, pf, rn, passphrase="selftest-owner-pass", issu
 
 
 def make_owner_key(tmp: Path, cfg_dict: dict):
-    """Test owner key WITH a passphrase (Angie makes hers with `drive owner-setup`)."""
+    """Test owner key WITH a passphrase (owner makes theirs with `drive owner-setup`)."""
     key = tmp / "owner_key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "selftest-owner-pass", "-C", "pcmcp-owner", "-f", str(key)], check=True)
     cfg_dict["drive"]["owner_key"] = str(key)
@@ -78,7 +78,63 @@ def make_owner_key(tmp: Path, cfg_dict: dict):
     return pin
 
 
-# ------------------------------------------------------------------ TEST FIXTURE: sample plan (not a classifier)
+# ------------------------------------------------------------------ TEST FIXTURE: folder map & sample plan
+
+def write_fixture_folder_map(tmp: Path) -> Path:
+    """Self-contained folder-map fixture exercising never-move, skip, and locked-folder rules."""
+    fmap = {
+        "schema": "pcmcp.folder_map",
+        "schema_version": 2,
+        "review_folder": "Review - Not Sure",
+        "folders": [
+            {"path": "Pics & Videos"},
+            {"path": "College"},
+            {"path": "Financial"},
+            {"path": "PAC"},
+            {"path": "SynHumanity Labs"},
+            {"path": "3D assets"},
+            {"path": "Documents"},
+            {"path": "Notes"},
+            {"path": "Reference"},
+            {"path": "Archive"},
+            {"path": "Projects"},
+            {"path": "Projects/Synomize"},
+            {"path": "Projects/Personal AI"},
+            {"path": "Projects/VectorVerse"},
+            {"path": "LEGAL PROOF - DO NOT TOUCH"},
+            {"path": "Review - Not Sure"},
+        ],
+        "never_move_rules": [
+            {
+                "id": "synomize-synatoms-never-into-vectorverse",
+                "forbidden_destination_prefix": "Projects/VectorVerse",
+                "tags_any": ["synomize", "synatoms"],
+                "name_or_path_regex_any": ["(?i)synomize", "(?i)syn[ _-]?atoms"],
+            },
+            {
+                "id": "personalai-never-into-pac",
+                "forbidden_destination_prefix": "PAC",
+                "tags_any": ["personalai"],
+                "name_or_path_regex_any": ["(?i)(^|[^a-z])personalai([^a-z]|$)"],
+            },
+            {
+                "id": "synomize-3d-assets-stay-in-synomize",
+                "must_stay_under": "Projects/Synomize",
+                "on_violation": "skip",
+                "applies_when_current_path_regex_any": ["(?i)synomize"],
+                "applies_when_tags_any": ["synomize-3d"],
+                "three_d_extensions": [".glb", ".gltf", ".fbx", ".obj", ".blend", ".usdz", ".stl"],
+            },
+            {
+                "id": "legal-proof-locked",
+                "locked_folder": "LEGAL PROOF - DO NOT TOUCH",
+            },
+        ],
+    }
+    p = tmp / "folder-map.json"
+    p.write_text(json.dumps(fmap, indent=2), encoding="utf-8")
+    return p
+
 
 EXT = {"Pics & Videos": {".jpg", ".jpeg", ".png", ".heic", ".mov", ".mp4", ".gif"},
        "College": {".pdf", ".doc", ".docx"}, "Financial": {".xlsx", ".xls", ".csv"}}
@@ -124,7 +180,7 @@ def sample_plan(inv, fmap, move_folder_name=None):
         fol = [i for i in items if i["is_folder"] and i["name"] == move_folder_name]
         if fol:
             placements.setdefault(review, []).append(fol[0]["id"])
-    return {"schema": "pcmcp.drive_plan", "schema_version": 1, "author": "selftest-fixture (stands in for Instinct)",
+    return {"schema": "pcmcp.drive_plan", "schema_version": 1, "author": "selftest-fixture (stands in for agent)",
             "written_at": "2026-11-10T00:00:00Z", "inventory_hash": inv["inventory_hash"], "scope_root_id": inv["scope_root_id"],
             "new_folders_declared": declared, "create_folders": creates, "placements": placements, "archives": archives,
             "copies": copies, "stay": stay, "tags": tags, "notes": {}}
@@ -181,8 +237,9 @@ def run(tmp: Path, a):
         scope = seed_demo(fake, 600)
         url = fake.start()
         cfg = tmp / "config.json"
+        fmap_path = write_fixture_folder_map(tmp)
         cd = {"data_dir": str(tmp / "data"), "drive": {
-            "api_base": url, "auth": "none", "pools": {"A": 10, "B": 30, "E": 10}, "edits_per_minute": 30000,
+            "api_base": url, "auth": "none", "folder_map": str(fmap_path), "pools": {"A": 10, "B": 30, "E": 10}, "edits_per_minute": 30000,
             "backoff_base_seconds": 0.05, "backoff_max_seconds": 0.5, "status_interval_seconds": 0.25}}
         env["PCMCP_TEST_PIN_FILE"] = os.environ["PCMCP_TEST_PIN_FILE"] = str(make_owner_key(tmp, cd))
         cfg.write_text(json.dumps(cd))
@@ -255,7 +312,7 @@ def run(tmp: Path, a):
     if fake:
         glb = next(i["id"] for i in inv["items"] if i["name"] == "tree_asset.glb")
 
-        # 3D asset attached to Synomize: a direct move out is SKIPPED (stays put) and listed, not refused
+        # 3D asset covered by skip rule: a direct move out is SKIPPED (stays put) and listed, not refused
         p3 = copy.deepcopy(plan)
         p3["placements"]["Projects/Synomize"].remove(glb)
         p3["placements"].setdefault("3D assets/Models", []).append(glb)
@@ -264,9 +321,9 @@ def run(tmp: Path, a):
         f3.write_text(json.dumps(p3))
         rr = cli(env, cfg, "drive", "plan", "validate", "--plan", str(f3), *rn)
         c3 = planfile.compile_ops(p3, inv, fmap)
-        skip_file = run_dir / f"skipped-kept-in-synomize-{planfile.plan_hash(p3)[:12]}.txt"
-        check("2e Synomize 3D asset: the move out is skipped and listed for Angie (plan still valid, no op for it)",
-              rr.returncode == 0 and "SKIPPED_KEPT_IN_SYNOMIZE" in rr.stdout and not any(o.get("file_id") == glb for k in c3["ops"] for o in c3["ops"][k])
+        skip_file = run_dir / f"skipped-by-rule-{planfile.plan_hash(p3)[:12]}.txt"
+        check("2e skip-rule 3D asset: the move out is skipped and listed for owner (plan still valid, no op for it)",
+              rr.returncode == 0 and "SKIPPED_BY_RULE" in rr.stdout and not any(o.get("file_id") == glb for k in c3["ops"] for o in c3["ops"][k])
               and skip_file.exists() and "tree_asset.glb" in skip_file.read_text())
         synfolder = next(i["id"] for i in inv["items"] if i["is_folder"] and i["name"] == "Synomize old export")
 
@@ -377,9 +434,9 @@ def run(tmp: Path, a):
         check("4a5 a signed approval payload edited after signing no longer verifies", tampered is None and v_ok is not None)
         check("4a owner approval verifies: signature good AND ssh-keygen's fingerprint equals the pin",
               rc == 0 and v_ok is not None and v_ok["verified_fingerprint"] == owner.fingerprint(d) == v_ok["pinned_fingerprint"], out[-300:] if rc else "")
-    else:  # LIVE: Angie approves herself with her real owner key; forgery tests are covered offline
+    else:  # LIVE: owner approves with their real owner key; forgery tests are covered offline
         from pcmcp_swarm.drive import owner
-        print(f"\nANGIE: approve the sample plan for the live test (plan {ph}). Type your owner-key passphrase when asked.")
+        print(f"\nOWNER: approve the sample plan for the live test (plan {ph}). Type your owner-key passphrase when asked.")
         subprocess.run([sys.executable, "-m", ENTRY, "--config", str(cfg), "drive", "approve", ph[:8], "--plan", str(pf), *rn], cwd=REPO, env=env)
         v_ok = owner.verify_approval(d, run_dir, ph)
         check("4a owner approval verifies against the root-owned pin", v_ok is not None)
@@ -441,8 +498,8 @@ def run(tmp: Path, a):
     tam.write_text("\n".join(lines) + "\n")
     check("7d tampering with one receipt breaks the chain", not runs.verify_chain(tam)[0])
     cmds = {c["command_id"]: c for c in read_jsonl(run_dir / "commands.jsonl")}
-    check("7e every receipt traces to a recorded `run` command issued by Instinct",
-          all(cmds.get(x["command_id"], {}).get("mode") == "run" and cmds[x["command_id"]]["issued_by"] == "Instinct" for x in rec))
+    check("7e every receipt traces to a recorded `run` command issued by agent",
+          all(cmds.get(x["command_id"], {}).get("mode") == "run" and cmds[x["command_id"]]["issued_by"] == "agent" for x in rec))
     one = okrec[len(okrec) // 2]
     rr = cli(env, cfg, "drive", "receipts", "--file", one["file_id"], *rn)
     check("7f `drive receipts --file` shows the receipt with the exact command that caused it",
@@ -495,8 +552,9 @@ def resilience(tmp: Path):
     url = fake.start()
     before = fake.listing(scope)
     cfg = tmp / "config.json"
+    fmap_path = write_fixture_folder_map(tmp)
     cd = {"data_dir": str(tmp / "data"), "drive": {
-        "api_base": url, "auth": "none", "pools": {"A": 4, "B": 4, "E": 4}, "edits_per_minute": 30000, "max_retries": 1,
+        "api_base": url, "auth": "none", "folder_map": str(fmap_path), "pools": {"A": 4, "B": 4, "E": 4}, "edits_per_minute": 30000, "max_retries": 1,
         "batch_size": 5, "backoff_base_seconds": 0.02, "backoff_max_seconds": 0.05, "status_interval_seconds": 0.2}}
     env["PCMCP_TEST_PIN_FILE"] = os.environ["PCMCP_TEST_PIN_FILE"] = str(make_owner_key(tmp, cd))
     cfg.write_text(json.dumps(cd))
@@ -558,19 +616,24 @@ def text_triggers(tmp: Path):
     db = tmp / "chat.db"
     con = sqlite3.connect(db)
     con.executescript("CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);"
-                      "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, is_from_me INTEGER, date INTEGER, handle_id INTEGER);"
-                      "INSERT INTO handle VALUES (1, '+15550001111'), (2, '+15559998888');")
+                      "CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, service_name TEXT);"
+                      "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);"
+                      "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, is_from_me INTEGER, date INTEGER, handle_id INTEGER, service TEXT);"
+                      "INSERT INTO handle VALUES (1, '+15550001111'), (2, '+15559998888');"
+                      "INSERT INTO chat VALUES (1, 'iMessage');")
     con.commit()
 
     def text(body, sender=1, from_me=0, age=0, blob=None):
         d = int((time.time() - age - APPLE_EPOCH) * 1e9)
-        cur = con.execute("INSERT INTO message (text, attributedBody, is_from_me, date, handle_id) VALUES (?,?,?,?,?)",
-                          (body, blob, from_me, d, sender))
+        cur = con.execute("INSERT INTO message (text, attributedBody, is_from_me, date, handle_id, service) VALUES (?,?,?,?,?,?)",
+                          (body, blob, from_me, d, sender, "iMessage"))
+        con.execute("INSERT INTO chat_message_join (chat_id, message_id) VALUES (?,?)", (1, cur.lastrowid))
         con.commit()
         return cur.lastrowid
     cfg = tmp / "config.json"
+    fmap_path = write_fixture_folder_map(tmp)
     cd = {"data_dir": str(tmp / "data"), "drive": {
-        "api_base": url, "auth": "none", "pools": {"A": 3, "B": 6, "E": 3}, "edits_per_minute": 30000,
+        "api_base": url, "auth": "none", "folder_map": str(fmap_path), "pools": {"A": 3, "B": 6, "E": 3}, "edits_per_minute": 30000,
         "backoff_base_seconds": 0.02, "backoff_max_seconds": 0.05, "status_interval_seconds": 0.2,
         "trigger": {"chat_db": str(db), "code_hash_file": str(tmp / "code.sha256"), "state_file": str(tmp / "watch_state.json"),
                     "allowed_senders": ["+15550001111"], "poll_seconds": 0.2, "max_age_seconds": 600,
@@ -624,13 +687,15 @@ def text_triggers(tmp: Path):
             time.sleep(0.1)
         return None
     time.sleep(1.0)                                               # watcher records its start mark
-    r1 = text(f"hey {code} status thanks")
+    r1 = text(f"{code} status")
+    quoted = text(f"hey {code} status thanks")
     wrong_code = text("PCMCP-" + "x" * 32 + " status")
     wrong_sender = text(f"{code} status", sender=2)
     approve_try = text(f"{code} approve {ph[:8]}")
     s1, s_es = wait_for(r1), wait_for(wrong_sender)
     time.sleep(2.0)
-    check("T1 coded `status` text from Instinct's number runs status", s1 and s1["acted"] and s1["command"] == "status")
+    check("T1 coded `status` text from allowed sender runs status (quoted sentence ignored)",
+          s1 and s1["acted"] and s1["command"] == "status" and not [x for x in read_jsonl(log) if x.get("rowid") == quoted])
     check("T2 old texts are never replayed when the watcher starts", not [x for x in read_jsonl(log) if x.get("rowid") == old])
     check("T3 wrong code is ignored", not [x for x in read_jsonl(log) if x.get("rowid") == wrong_code])
     check("T4 right code from an unknown sender is refused", s_es and not s_es["acted"] and "allowed_senders" in s_es["refused"])
@@ -640,16 +705,16 @@ def text_triggers(tmp: Path):
     cli(env, cfg, "drive", "dryrun", "--plan", str(pf), "--run", run_dir.name)
     stale = text(f"{code} status", age=3600)
     mine = text(f"{code} status", from_me=1)
-    blob = b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x08NSString\x01\x94\x84\x01+" + f"{code} status".encode() + b"\x86\x84\x02iI"
+    blob = b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x08NSString\x01\x94\x84\x01+\n" + f"{code} status".encode() + b"\n\x86\x84\x02iI"
     hidden = text(None, blob=blob)
     w_st, w_mine, w_hid = wait_for(stale), wait_for(mine), wait_for(hidden)
     check("T7 only status and run exist: a coded `dryrun` text is ignored", not [x for x in read_jsonl(log) if x.get("rowid") == dr])
     check("T8 stale text (1 h old) refused", w_st and not w_st["acted"] and "old" in w_st["refused"])
-    check("T9 text sent from Angie's own account refused (incoming only)", w_mine and not w_mine["acted"])
+    check("T9 text sent from owner's own account refused (incoming only)", w_mine and not w_mine["acted"])
     check("T10 code inside the attributedBody blob (text column empty) is found", w_hid and w_hid["acted"])
-    early_run = text(f"{code} run {ph[:8]}")                     # dry run passed, but Angie has not signed
+    early_run = text(f"{code} run {ph[:8]}")                     # dry run passed, but owner has not signed
     s_er = wait_for(early_run)
-    check("T6 a coded `run` text before Angie's signed approval is refused",
+    check("T6 a coded `run` text before owner's signed approval is refused",
           s_er and not s_er["acted"] and "no valid owner signature" in s_er["refused"] and not (run_dir / "receipts.jsonl").exists())
     rc, out = approve_tty(env, cfg, ph[:8], pf, ["--run", run_dir.name])
     go = text(f"{code} run {ph[:8]}")
@@ -660,22 +725,22 @@ def text_triggers(tmp: Path):
     summ = read_json(run_dir / "summary.json") or {}
     cmds = {c["command_id"]: c for c in read_jsonl(run_dir / "commands.jsonl")}
     rec = [x for x in read_jsonl(run_dir / "receipts.jsonl") if x.get("ok")]
-    check("T11 after Angie signs, a coded `run` text starts the approved run and it finishes",
+    check("T11 after owner signs, a coded `run` text starts the approved run and it finishes",
           rc == 0 and w_go and w_go["acted"] and summ.get("state") == "done" and summ.get("errors") == 0, out[-200:] if rc else "")
-    check("T12 every receipt traces to the `run` command issued 'Instinct via text #<n>'",
-          rec and all(cmds[x["command_id"]]["issued_by"] == f"Instinct via text #{go}" for x in rec))
+    check("T12 every receipt traces to the `run` command issued 'agent via text #<n>'",
+          rec and all(cmds[x["command_id"]]["issued_by"] == f"agent via text #{go}" for x in rec))
     again = [x for x in read_jsonl(log) if x.get("rowid") == go and "event" not in x]
     check("T13 each text is acted on once", len(again) == 1)
     end = time.time() + 30
     while time.time() < end and not any(x.get("event") == "run_finished" and x.get("rowid") == go for x in read_jsonl(log)):
         time.sleep(0.1)
     replies = read_jsonl(tmp / "replies.jsonl")
-    to_instinct = [x for x in replies if x["to"] == "+15550001111"]
-    texts_ = [x["text"] for x in to_instinct]
-    check("T14 status result texted back to Instinct", any(t_.startswith("PCMCP status:") for t_ in texts_))
-    check("T15 run start and run result texted back to Instinct (finished summary with counts)",
+    to_sender = [x for x in replies if x["to"] == "+15550001111"]
+    texts_ = [x["text"] for x in to_sender]
+    check("T14 status result texted back to allowed sender", any(t_.startswith("PCMCP status:") for t_ in texts_))
+    check("T15 run start and run result texted back to allowed sender (finished summary with counts)",
           any("run started" in t_ for t_ in texts_) and any(f"run {run_dir.name} DONE" in t_ and "Receipts chain OK" in t_ for t_ in texts_))
-    check("T16 refused unsigned run explained to Instinct", any("refused run" in t_ and "owner signature" in t_ for t_ in texts_))
+    check("T16 refused unsigned run explained to allowed sender", any("refused run" in t_ and "owner signature" in t_ for t_ in texts_))
     check("T17 nothing texted to the unknown sender, and no reply ever contains the code",
           not [x for x in replies if x["to"] != "+15550001111"] and not any(code[6:] in x["text"] for x in replies))
     again1 = wait_for(text(f"{code} run {ph[:8]}"))
@@ -686,7 +751,7 @@ def text_triggers(tmp: Path):
     check("T19 after a rollback, a texted run is refused", after_rb and not after_rb["acted"] and "rolled back" in after_rb["refused"])
     cli(env, cfg, "drive", "stop", "--run", run_dir.name)
     after_stop = wait_for(text(f"{code} run {ph[:8]}"))
-    check("T20 after Angie's `drive stop`, a texted run is refused (a text never clears a stop)",
+    check("T20 after owner `drive stop`, a texted run is refused (a text never clears a stop)",
           after_stop and not after_stop["acted"] and "stopped" in after_stop["refused"])
     r = cli(env, cfg, "drive", "run", "--plan", str(pf), "--run", run_dir.name, "--no-clear-stop", expect=None)
     check("T21 `drive run --no-clear-stop` refuses to resume an owner stop", r.returncode != 0 and "stopped by the owner" in (r.stdout + r.stderr))
@@ -708,11 +773,18 @@ def text_triggers(tmp: Path):
     check("T22 `screenshot` text: screen captured and the .png is attached to the reply",
           shot and shot["acted"] and rs and rs[-1]["attachments"] and rs[-1]["attachments"][0].endswith("screenshot.png")
           and Path(rs[-1]["attachments"][0]).read_bytes()[:4] == b"\x89PNG")
-    tk = wait_for(text(f"{code} task uptime; rm -rf ~"))
+    bad_shell = text(f"{code} task uptime; rm -rf ~")
+    tk = wait_for(text(f"{code} task uptime"))
     rt = reply_for("PCMCP task uptime")
     out_t = Path(rt[-1]["attachments"][0]).read_text() if rt and rt[-1]["attachments"] else ""
-    check("T23 `task uptime` runs only the fixed read-only command (extra words ignored) and attaches the output",
-          tk and tk["acted"] and tk["exit"] == 0 and out_t.startswith("$ /usr/bin/uptime") and "rm" not in out_t.splitlines()[0])
+    check("T23 `task uptime` runs only the fixed read-only command (shell-injected line ignored) and attaches the output",
+          tk and tk["acted"] and tk["exit"] == 0 and out_t.startswith("$ /usr/bin/uptime")
+          and not [x for x in read_jsonl(log) if x.get("rowid") == bad_shell])
+    bh = wait_for(text(f"{code} browse help"))
+    rbh = reply_for("PCMCP browse aliases:")
+    check("T23b `browse help` lists safe default roots and never exposes personal rescue paths",
+          bh and bh["acted"] and rbh and "downloads" in rbh[-1]["text"] and "documents" in rbh[-1]["text"]
+          and "icloud" in rbh[-1]["text"] and "rescue" not in rbh[-1]["text"] and "iCloud_Rescue" not in rbh[-1]["text"])
     bad_t = wait_for(text(f"{code} task delete_everything"))
     check("T24 a task not on the allowed list is refused", bad_t and not bad_t["acted"] and "unknown task" in bad_t["refused"])
     from pcmcp_swarm.drive import tasks as tasks_mod
@@ -739,10 +811,10 @@ def text_triggers(tmp: Path):
     inv2 = read_json(newest / "inventory.json") or {"items": []}
     check("T28 `inventory drive` runs the read-only inventory and attaches the full listing",
           dvf and len(lines) == len(inv2["items"]) + 1 and lines[0].startswith("id\tpath"))
-    check("T29 the Drive inventory's command record says it was issued by Instinct via text",
-          any(c["issued_by"] == f"Instinct via text #{dv['rowid']}" and c["mode"] == "inventory" for c in read_jsonl(newest / "commands.jsonl")))
+    check("T29 the Drive inventory's command record says it was issued by agent via text",
+          any(c["issued_by"] == f"agent via text #{dv['rowid']}" and c["mode"] == "inventory" for c in read_jsonl(newest / "commands.jsonl")))
     st_arg = wait_for(text(f"{code} inventory photos"))
-    check("T30 commands with wrong arguments are refused (`inventory photos`)", st_arg and not st_arg["acted"] and "drive` or `icloud" in st_arg["refused"])
+    check("T30 commands with wrong arguments are refused (`inventory photos`)", st_arg and not st_arg["acted"] and "drive, icloud or missing" in st_arg["refused"])
     reqs = [q for q in (tmp / "requests").iterdir() if q.is_dir()]
     complete = all((q / "request.json").exists() and (q / "commands.jsonl").exists() and (q / "reply.json").exists() for q in reqs)
     acted_rows = {x["rowid"] for x in read_jsonl(log) if x.get("acted")}
@@ -759,7 +831,7 @@ def text_triggers(tmp: Path):
           closed and trig.send_reply(dict(empty, allowed_senders=["+15550001111"], reply="file"), "+19990000000", "x")["sent"] is False)
     w_b = trig.Watcher(config_mod.load(str(cfg)), d, dict(trig.tcfg(config_mod.load(str(cfg))), brain_name="SomeOtherAI"), tmp / "y.jsonl")
     check("T34 the brain is configurable (PCMCP works with any AI): evidence label follows drive.trigger.brain_name",
-          w_b.brain == "SomeOtherAI" and trig.Watcher(config_mod.load(str(cfg)), d, trig.tcfg(config_mod.load(str(cfg))), tmp / "z.jsonl").brain == "Instinct")
+          w_b.brain == "SomeOtherAI" and trig.Watcher(config_mod.load(str(cfg)), d, trig.tcfg(config_mod.load(str(cfg))), tmp / "z.jsonl").brain == "agent")
     check("T32 no reply ever contains the code; nothing sent to unknown senders",
           not any(code[6:] in x["text"] for x in read_jsonl(tmp / "replies.jsonl"))
           and all(x["to"] == "+15550001111" for x in read_jsonl(tmp / "replies.jsonl")))
@@ -781,7 +853,8 @@ def folders_only(tmp: Path):
     seed_demo(fake, 40)
     url = fake.start()
     cfg = tmp / "config.json"
-    cd = {"data_dir": str(tmp / "data"), "drive": {"api_base": url, "auth": "none", "pools": {"A": 2, "B": 2, "E": 2},
+    fmap_path = write_fixture_folder_map(tmp)
+    cd = {"data_dir": str(tmp / "data"), "drive": {"api_base": url, "auth": "none", "folder_map": str(fmap_path), "pools": {"A": 2, "B": 2, "E": 2},
           "edits_per_minute": 30000, "backoff_base_seconds": 0.02, "backoff_max_seconds": 0.05, "status_interval_seconds": 0.2}}
     env["PCMCP_TEST_PIN_FILE"] = os.environ["PCMCP_TEST_PIN_FILE"] = str(make_owner_key(tmp, cd))
     cfg.write_text(json.dumps(cd))
@@ -805,7 +878,7 @@ def folders_only(tmp: Path):
     r_unsigned = cli(env, cfg, "drive", "run", "--plan", str(pfile), *rn, expect=None)
     cli(env, cfg, "drive", "dryrun", "--plan", str(pfile), *rn)
     r_unsigned2 = cli(env, cfg, "drive", "run", "--plan", str(pfile), *rn, expect=None)
-    check("F3 not created without a dry run and Angie's passphrase signature", r_unsigned.returncode != 0 and r_unsigned2.returncode != 0
+    check("F3 not created without a dry run and owner passphrase signature", r_unsigned.returncode != 0 and r_unsigned2.returncode != 0
           and "no valid owner signature" in r_unsigned2.stdout + r_unsigned2.stderr
           and not [f for f in fake.files.values() if f["name"] == "PCMCP_TEST"])
     rc, _ = approve_tty(env, cfg, ph[:8], pfile, rn)
@@ -846,7 +919,8 @@ def inventory_speed(tmp: Path):
                     fake.add_file(f"x{a}{b}{c}{k}.pdf", fc, f"{a}{b}{c}{k}".encode())
     url = fake.start()
     cfg = tmp / "config.json"
-    cd = {"data_dir": str(tmp / "data"), "drive": {"api_base": url, "auth": "none", "status_interval_seconds": 0.2,
+    fmap_path = write_fixture_folder_map(tmp)
+    cd = {"data_dir": str(tmp / "data"), "drive": {"api_base": url, "auth": "none", "folder_map": str(fmap_path), "status_interval_seconds": 0.2,
           "reads_per_minute": 100000, "backoff_base_seconds": 0.02, "backoff_max_seconds": 0.05, "max_retries": 2}}
     cfg.write_text(json.dumps(cd))
     d = drive_cfg(config_mod.load(str(cfg)))

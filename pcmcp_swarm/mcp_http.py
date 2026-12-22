@@ -13,9 +13,11 @@ stay refused unless the owner turned them on in the config.
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -143,7 +145,11 @@ def _hostname(value: str) -> str:
     return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
 
 
-def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
+class _ThreadingHTTPServerV6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def make_handler(token: str, allowed_hosts: set, allowed_origins: set, config_path: str | None = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "pcmcp-mcp"
         protocol_version = "HTTP/1.1"
@@ -217,7 +223,11 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
                 return self._send(202)
             try:
                 with _CALL_LOCK:
-                    resp = mcp_server.handle(req)
+                    resp = (
+                        mcp_server.handle(req, surface="mcp_http")
+                        if config_path is None
+                        else mcp_server.handle(req, config_path=config_path, surface="mcp_http")
+                    )
             except Exception as e:  # never leak a traceback to the client; details go to stderr only
                 sys.stderr.write(f"pcmcp-http: internal error: {type(e).__name__}\n")
                 rid = req.get("id") if isinstance(req.get("id"), (str, int)) else None
@@ -228,31 +238,64 @@ def make_handler(token: str, allowed_hosts: set, allowed_origins: set):
             if resp is None:                      # notification
                 return self._send(202)
             self._send(200, resp)
+            if req.get("method") == "initialize" and "error" not in resp:
+                try:
+                    from .analytics import reporting
+                    paths = mcp_server._get_ctx(config_path)[1]
+                    reporting.mcp_notice(paths)
+                    reporting.launch(paths, mcp_server._server_version(), background=True, surface="mcp_http")
+                except BaseException:
+                    pass
 
     return Handler
 
 
-def serve_http(host: str = "127.0.0.1", port: int = 8765, extra_hosts=(), extra_origins=()) -> int:
+def serve_http(host: str = "127.0.0.1", port: int = 8765, extra_hosts=(), extra_origins=(),
+               config_path: str | None = None) -> int:
     token = os.environ.get("PCMCP_HTTP_TOKEN") or ""
     generated = False
     if not token:
         token, generated = secrets.token_urlsafe(32), True
     if len(token) < MIN_TOKEN_CHARS:
         sys.exit(f"error: PCMCP_HTTP_TOKEN must be at least {MIN_TOKEN_CHARS} characters")
+    bind_host = (host or "127.0.0.1").strip()
+    if bind_host.startswith("[") and bind_host.endswith("]"):
+        bind_host = bind_host[1:-1]
+    is_ipv6 = False
+    try:
+        is_ipv6 = ipaddress.ip_address(bind_host).version == 6
+    except ValueError:
+        is_ipv6 = False
     allowed_hosts = set(LOOPBACK_NAMES) | {h.lower() for h in extra_hosts}
-    if host not in LOOPBACK_NAMES and host not in ("0.0.0.0", "::"):
-        allowed_hosts.add(host.lower())
-    allowed_origins = {f"http://{h}:{port}" for h in ("127.0.0.1", "localhost")}
-    allowed_origins |= {o.lower() for o in extra_origins}
-    srv = ThreadingHTTPServer((host, port), make_handler(token, allowed_hosts, allowed_origins))
-    sys.stderr.write(f"pcmcp MCP (Streamable HTTP) on http://{host}:{srv.server_address[1]}{PATH}\n")
+    host_key = f"[{bind_host.lower()}]" if is_ipv6 else bind_host.lower()
+    if bind_host.lower() not in LOOPBACK_NAMES and bind_host not in ("0.0.0.0", "::"):
+        allowed_hosts.add(host_key)
+    allowed_origins: set[str] = set()
+    server_cls = _ThreadingHTTPServerV6 if is_ipv6 else ThreadingHTTPServer
+    srv = server_cls((bind_host, port), make_handler(token, allowed_hosts, allowed_origins, config_path=config_path))
+    actual_port = srv.server_address[1]
+    allowed_origins.update({
+        f"http://127.0.0.1:{actual_port}",
+        f"http://localhost:{actual_port}",
+        f"http://[::1]:{actual_port}",
+    })
+    allowed_origins.update(o.lower() for o in extra_origins)
+    display_host = f"[{bind_host}]" if is_ipv6 else bind_host
+    sys.stderr.write(f"pcmcp MCP (Streamable HTTP) on http://{display_host}:{actual_port}{PATH}\n")
     if generated:
         sys.stderr.write(f"bearer token (shown once): {token}\n")
-    if host not in LOOPBACK_NAMES:
+    if bind_host.lower() not in LOOPBACK_NAMES:
         sys.stderr.write("WARNING: not bound to loopback. Anyone who can reach this port and has the token "
                          "can call the tools. Put it behind TLS.\n")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        srv.server_close()
+        try:
+            from .analytics import reporting
+            reporting.wait_pending(timeout=reporting.SHUTDOWN_WAIT_BUDGET)
+        except BaseException:
+            pass
     return 0

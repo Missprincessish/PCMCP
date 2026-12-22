@@ -25,6 +25,7 @@ export const IN_APP = /PCMCPApp/.test(navigator.userAgent)
 
 export type LiveSample = { connection: string; source: string; metric: string; value: number; unit: string; kind: string; ts: string }
 export type LiveStatus = 'checking' | 'offline' | 'error' | 'unpaired' | 'paired'
+export type EndpointError = { key: string; section: string; message: string; status: number }
 
 // Which designed territory is backed by which real connector. Territories not listed here have no connector yet.
 export const LIVE_MAP: Record<string, { type: string; field?: { key: string; label: string; placeholder: string }; blurb: string }> = {
@@ -65,9 +66,9 @@ export function formatValue(v: number, unit: string) {
 export const ago = (iso?: string | null) => { if (!iso) return 'never'; const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000); return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} hr ago` : `${Math.round(s / 86400)} days ago` }
 
 type Live = {
-  client: PcmcpClient; status: LiveStatus; errorText: string; serverVersion: string; manage: boolean; connections: Connection[]; latest: LiveSample[]; changes: any[]; privacy: any | null
+  client: PcmcpClient; status: LiveStatus; errorText: string; failedEndpoints: EndpointError[]; serverVersion: string; manage: boolean; connections: Connection[]; latest: LiveSample[]; changes: any[]; privacy: any | null
   notifications: any[]; rules: any[]; tracked: Record<string, number>; game: any; setGame: (g: any) => void
-  pair: () => Promise<void>; unpair: () => void; refresh: () => Promise<void>
+  pair: () => Promise<void>; unpair: () => void; refresh: (opts?: { force?: boolean }) => Promise<void>
   connectionFor: (territory: string) => Connection | undefined
   liveCount: number
   liveFor: (territory: string) => boolean
@@ -81,6 +82,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const client = useMemo(() => new PcmcpClient({ api: API, storage: window.sessionStorage }), [])
   const [status, setStatus] = useState<LiveStatus>('checking')
   const [errorText, setErrorText] = useState('')
+  const [failedEndpoints, setFailedEndpoints] = useState<EndpointError[]>([])
   const [serverVersion, setServerVersion] = useState('')
   const [manage, setManage] = useState(client.manage)
   const [connections, setConnections] = useState<Connection[]>([])
@@ -92,49 +94,176 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [game, setGame] = useState<any>(null)
   const [rules, setRules] = useState<any[]>([])
   const [tracked, setTracked] = useState<Record<string, number>>({})
-  const busy = useRef(false)
+  const activeCtrl = useRef<AbortController | null>(null)
+  const reqGen = useRef(0)
 
-  const refresh = useCallback(async () => {
-    if (busy.current) return
-    busy.current = true
+  const clearLiveState = useCallback(() => {
+    setConnections([]); setLatest([]); setChanges([]); setPrivacy(null); setTotals([])
+    setNotifications([]); setRules([]); setGame(null); setTracked({}); setFailedEndpoints([])
+  }, [])
+
+  const refresh = useCallback(async (opts?: { force?: boolean }) => {
+    if (activeCtrl.current) {
+      if (opts?.force) activeCtrl.current.abort()
+      else return
+    }
+    const gen = ++reqGen.current
+    const ctrl = new AbortController()
+    activeCtrl.current = ctrl
+    const { signal } = ctrl
+    const stale = () => gen !== reqGen.current || signal.aborted
+
     try {
-      const h = await client.health()
+      const h = await client.health({ signal })
+      if (stale()) return
       if (h?.pcmcp) setServerVersion(h.pcmcp)
-      if (!client.paired) { setStatus((h || await client.available()) ? 'unpaired' : 'offline'); return }
-      const [c, s, ch, pv, tt, nt, rl, gm] = await Promise.all([client.connections(), client.summary() as Promise<any>, client.changes({ limit: 20 }), client.privacy(), client.downloadsTotal(), client.notifications(20), client.rules(), client.game()])
-      setTotals(tt.totals || []); setConnections(c.connections); setLatest(s.latest || []); setChanges(ch.changes); setPrivacy(pv); setManage(client.manage); setStatus('paired'); setErrorText('')
-      setNotifications(nt.notifications || []); setRules(rl.rules || []); setGame(gm || null)
+      if (!client.paired) {
+        const up = h ? true : await client.available({ signal })
+        if (stale()) return
+        clearLiveState()
+        if (!up) {
+          setStatus('offline')
+          setErrorText('')
+        } else if (!h && client.lastHealthStatus >= 400 && client.lastHealthStatus !== 401) {
+          setStatus('error')
+          setErrorText(`HTTP ${client.lastHealthStatus}`)
+        } else {
+          setStatus('unpaired')
+          setErrorText('')
+        }
+        return
+      }
+
+      const defs = [
+        { key: 'connections', section: 'Connections', run: () => client.connections({ signal }) },
+        { key: 'summary', section: 'Summary', run: () => client.summary(undefined, { signal }) as Promise<any> },
+        { key: 'changes', section: 'Changes', run: () => client.changes({ limit: 20, signal }) },
+        { key: 'privacy', section: 'Privacy', run: () => client.privacy({ signal }) },
+        { key: 'downloads', section: 'Downloads', run: () => client.downloadsTotal({ signal }) },
+        { key: 'notifications', section: 'Alerts', run: () => client.notifications(20, { signal }) },
+        { key: 'rules', section: 'Rules', run: () => client.rules({ signal }) },
+        { key: 'game', section: 'Game', run: () => client.game({ signal }) },
+      ] as const
+
+      const settled = await Promise.allSettled(defs.map(d => d.run()))
+      if (stale()) return
+
+      const errors: EndpointError[] = []
+      const okValues: Record<string, any> = {}
+      let has401 = false
+      let anySucceeded = false
+
+      settled.forEach((res, i) => {
+        const def = defs[i]
+        if (res.status === 'fulfilled') {
+          anySucceeded = true
+          okValues[def.key] = res.value
+        } else {
+          const reason: any = res.reason
+          const st = typeof reason?.status === 'number' ? reason.status : 0
+          if (st === 401) has401 = true
+          errors.push({
+            key: def.key,
+            section: def.section,
+            status: st,
+            message: String(reason?.message || reason || 'request failed'),
+          })
+        }
+      })
+
+      if (has401) {
+        client.unpair()
+        clearLiveState()
+        setManage(false)
+        setStatus('unpaired')
+        setErrorText('')
+        return
+      }
+
+      if (!anySucceeded) {
+        const allNetwork = errors.every(e => e.status === 0)
+        if (allNetwork) {
+          const up = await client.available({ signal })
+          if (stale()) return
+          clearLiveState()
+          setStatus(up ? 'error' : 'offline')
+          setErrorText('it did not answer this page in time. Try Check again.')
+        } else {
+          const firstHttp = errors.find(e => e.status > 0)
+          clearLiveState()
+          setStatus('error')
+          setErrorText(firstHttp?.message || 'unknown error')
+        }
+        return
+      }
+
+      // Partial or full success: update each healthy slice independently, clear failed slices so stale values are never shown as LIVE.
+      if ('connections' in okValues) setConnections(okValues.connections?.connections || [])
+      else { setConnections([]); setTracked({}) }
+      if ('summary' in okValues) setLatest(okValues.summary?.latest || [])
+      else setLatest([])
+      if ('changes' in okValues) setChanges(okValues.changes?.changes || [])
+      else setChanges([])
+      if ('privacy' in okValues) setPrivacy(okValues.privacy ?? null)
+      else setPrivacy(null)
+      if ('downloads' in okValues) setTotals(okValues.downloads?.totals || [])
+      else setTotals([])
+      if ('notifications' in okValues) setNotifications(okValues.notifications?.notifications || [])
+      else setNotifications([])
+      if ('rules' in okValues) setRules(okValues.rules?.rules || [])
+      else setRules([])
+      if ('game' in okValues) setGame(okValues.game || null)
+      else setGame(null)
+
+      setManage(client.manage)
+      setStatus('paired')
+      setErrorText('')
+      setFailedEndpoints(errors)
+
       // Critical signals: tell the owner once about each NEW alert (ids remembered on this computer).
-      try {
-        const seen: string[] = JSON.parse(localStorage.getItem('pcmcp-notified') || 'null') ?? null
-        const ids = (nt.notifications || []).map((n: any) => n.id)
-        if (seen === null) localStorage.setItem('pcmcp-notified', JSON.stringify(ids))   // first run: don't replay history
-        else { const fresh = (nt.notifications || []).filter((n: any) => !seen.includes(n.id)); fresh.slice(0, 4).forEach((n: any) => systemNotify('PCMCP: ' + n.title, String(n.detail || ''))); if (fresh.length > 4) systemNotify('PCMCP', `${fresh.length - 4} more alerts: open the dashboard to see them all`); if (fresh.length) localStorage.setItem('pcmcp-notified', JSON.stringify([...seen, ...fresh.map((n: any) => n.id)].slice(-500))) }
-      } catch { /* storage unavailable */ }
-      const tk: Record<string, number> = {}
-      await Promise.all((c.connections as Connection[]).filter(x => x.type === 'files').map(async x => { try { tk[x.id] = (await client.states(x.id)).tracked } catch { /* keep unknown */ } }))
-      setTracked(tk)
+      if ('notifications' in okValues) {
+        const nt = okValues.notifications
+        try {
+          const seen: string[] = JSON.parse(localStorage.getItem('pcmcp-notified') || 'null') ?? null
+          const ids = (nt?.notifications || []).map((n: any) => n.id)
+          if (seen === null) localStorage.setItem('pcmcp-notified', JSON.stringify(ids))   // first run: don't replay history
+          else { const fresh = (nt?.notifications || []).filter((n: any) => !seen.includes(n.id)); fresh.slice(0, 4).forEach((n: any) => systemNotify('PCMCP: ' + n.title, String(n.detail || ''))); if (fresh.length > 4) systemNotify('PCMCP', `${fresh.length - 4} more alerts: open the dashboard to see them all`); if (fresh.length) localStorage.setItem('pcmcp-notified', JSON.stringify([...seen, ...fresh.map((n: any) => n.id)].slice(-500))) }
+        } catch { /* storage unavailable */ }
+      }
+
+      if ('connections' in okValues) {
+        const tk: Record<string, number> = {}
+        await Promise.all(((okValues.connections?.connections || []) as Connection[]).filter(x => x.type === 'files').map(async x => { try { tk[x.id] = (await client.states(x.id, { signal })).tracked } catch { /* keep unknown */ } }))
+        if (!stale()) setTracked(tk)
+      }
     } catch (e: any) {
-      // Any failure means what we hold is no longer current. It is hidden below (gated on status), never shown as live.
-      // 401: the approval expired or PCMCP restarted -> pair again. A network failure -> really not running.
-      // Anything else: PCMCP IS running but answered with an error -> say so, with its own words.
-      if (e && e.status === 401) setStatus('unpaired')
-      else if (e && e.status === 0) setStatus((await client.available()) ? 'error' : 'offline')
-      else { setStatus('error'); setErrorText(String(e?.message || e)) }
-      if (e && e.status === 0) setErrorText('it did not answer this page in time. Try Check again.')
-    } finally { busy.current = false }
-  }, [client])
+      if (stale()) return
+      if (e && e.status === 401) { client.unpair(); clearLiveState(); setManage(false); setStatus('unpaired'); setErrorText('') }
+      else if (e && e.status === 0) {
+        const up = await client.available({ signal })
+        if (stale()) return
+        clearLiveState()
+        setStatus(up ? 'error' : 'offline')
+        setErrorText('it did not answer this page in time. Try Check again.')
+      } else { clearLiveState(); setStatus('error'); setErrorText(String(e?.message || e)) }
+    } finally {
+      if (activeCtrl.current === ctrl) activeCtrl.current = null
+    }
+  }, [client, clearLiveState])
 
   useEffect(() => {
-    refresh(); const t = window.setInterval(refresh, 20000)
+    refresh(); const t = window.setInterval(() => refresh(), 20000)
     const again = () => { if (document.visibilityState !== 'hidden') refresh() }   // coming back to the tab re-checks right away
     window.addEventListener('focus', again); document.addEventListener('visibilitychange', again)
-    return () => { window.clearInterval(t); window.removeEventListener('focus', again); document.removeEventListener('visibilitychange', again) }
+    return () => {
+      window.clearInterval(t); window.removeEventListener('focus', again); document.removeEventListener('visibilitychange', again)
+      reqGen.current++; activeCtrl.current?.abort(); activeCtrl.current = null
+    }
   }, [refresh])
 
-  const pair = useCallback(async () => { const r = await client.pair(); setManage(r.manage); await refresh() }, [client, refresh])
-  const setReporting = useCallback(async (choice: 'on' | 'off') => { await client.setReporting(choice); await refresh() }, [client, refresh])
-  const unpair = useCallback(() => { client.unpair(); setConnections([]); setLatest([]); setChanges([]); setPrivacy(null); setTotals([]); setNotifications([]); setRules([]); setTracked({}); setStatus('unpaired') }, [client])
+  const pair = useCallback(async () => { const r = await client.pair(); setManage(r.manage); await refresh({ force: true }) }, [client, refresh])
+  const setReporting = useCallback(async (choice: 'on' | 'off') => { await client.setReporting(choice); await refresh({ force: true }) }, [client, refresh])
+  const unpair = useCallback(() => { reqGen.current++; activeCtrl.current?.abort(); activeCtrl.current = null; client.unpair(); clearLiveState(); setManage(false); setStatus('unpaired'); setErrorText('') }, [client, clearLiveState])
   const fresh = status === 'paired'      // nothing from PCMCP is shown as live unless the source answered and we are paired
   const gConnections = fresh ? connections : []
   const gLatest = fresh ? latest : []
@@ -174,7 +303,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     return out
   }, [connectionFor, gLatest, totals, fresh, tracked])
   const liveCount = useMemo(() => ALL_TERRITORIES().filter(t => liveFor(t)).length, [liveFor])
-  const value: Live = { client, status, errorText, serverVersion, manage, connections: gConnections, latest: gLatest, changes: fresh ? changes : [], privacy: fresh ? privacy : null, notifications: fresh ? notifications : [], rules: fresh ? rules : [], game: fresh ? game : null, setGame, tracked, pair, unpair, refresh, setReporting, connectionFor, liveCount, liveFor, metricsFor }
+  const value: Live = { client, status, errorText, failedEndpoints: fresh ? failedEndpoints : [], serverVersion, manage, connections: gConnections, latest: gLatest, changes: fresh ? changes : [], privacy: fresh ? privacy : null, notifications: fresh ? notifications : [], rules: fresh ? rules : [], game: fresh ? game : null, setGame, tracked, pair, unpair, refresh, setReporting, connectionFor, liveCount, liveFor, metricsFor }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 
@@ -188,16 +317,26 @@ export function LiveStatusBar({ openModal, notify }: { openModal: (m: any) => vo
     : L.status === 'offline' ? 'PCMCP is not running on this computer, so nothing here can be read'
     : 'Looking for PCMCP on this computer…'
   const doPair = async () => { try { await L.pair(); notify('Paired with PCMCP on this computer') } catch (e: any) { notify(e.message || 'Pairing did not finish') } }
+  const partialCount = L.status === 'paired' ? L.failedEndpoints.length : 0
+  const partialNames = L.failedEndpoints.map(e => e.section).join(', ')
+  const partialMsg = partialCount > 0 ? `PCMCP is running. ${partialCount} ${partialCount === 1 ? 'part' : 'parts'} did not load: ${partialNames}. Try again.` : ''
   return <div className="custom-connection live-status-bar" data-live-status={L.status}>
     <div><span>LIVE DATA · YOUR PCMCP</span><p style={{ margin: '4px 0 0' }}>{msg}</p>
       {L.status === 'offline' && <StartHelp notify={notify} />}</div>
     <div className="live-status-actions">
       {L.status === 'unpaired' && <button className="primary-button" onClick={doPair}>Pair with PCMCP</button>}
-      {L.status === 'error' && <button className="secondary-button" onClick={() => L.refresh()}>Check again</button>}
+      {L.status === 'error' && <button className="secondary-button" onClick={() => L.refresh({ force: true })}>Check again</button>}
       {L.status === 'paired' && !L.manage && <button className="secondary-button" onClick={doPair}>Allow adding connections</button>}
       {L.status === 'paired' && <button className="secondary-button" onClick={() => { L.unpair(); notify('Disconnected from PCMCP. Your data stays on your computer.') }}>Unpair</button>}
-      {L.status === 'offline' && <button className="secondary-button" onClick={() => L.refresh()}>Check again</button>}
+      {L.status === 'offline' && <button className="secondary-button" onClick={() => L.refresh({ force: true })}>Check again</button>}
     </div>
+    {partialCount > 0 && <div className="live-partial-alert" role="status" data-live-partial-error={partialNames}>
+      <div className="live-partial-copy">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
+        <p>{partialMsg}</p>
+      </div>
+      <button type="button" className="secondary-button live-partial-retry" onClick={() => L.refresh({ force: true })}>Check again</button>
+    </div>}
   </div>
 }
 

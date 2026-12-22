@@ -1,8 +1,8 @@
-"""Owner approval by signature. The swarm only runs a plan Angie has SIGNED with her passphrase-protected
+"""Owner approval by signature. The swarm only runs a plan the owner has SIGNED with their passphrase-protected
 owner key (OpenSSH `ssh-keygen -Y sign`, built into macOS). A JSON line in a log file is never trusted.
 
-Why: Instinct (or any process running as Angie's user) can write files, so a plain approval record could be
-forged. It cannot produce a signature without the key's passphrase, which only Angie knows.
+Why: an agent (or any process running as the same user) can write files, so a plain approval record could be
+forged. It cannot produce a signature without the key's passphrase, which only the owner knows.
 
 Limit (stated honestly): an agent with full shell access as the same user could still swap in its own
 public key or edit this code. The owner key fingerprint is printed on every approval and run, and recorded
@@ -21,8 +21,8 @@ from ..util import canonical_json, now_iso, read_json
 
 NAMESPACE = "pcmcp-drive-approval"
 IDENTITY = "pcmcp-owner"
-# TRUST ANCHOR: a root-owned file at a FIXED path (not configurable). Angie writes it once with sudo.
-# A process running as her user without her Mac password cannot change it, and --config cannot move it.
+# TRUST ANCHOR: a root-owned file at a FIXED path (not configurable). The owner writes it once with sudo.
+# A process running as the user without their admin password cannot change it, and --config cannot move it.
 PIN_PATH = Path("/Library/Application Support/PCMCP/owner_key.pin")
 
 
@@ -36,7 +36,7 @@ def pin_location(dcfg: dict) -> tuple:
 def read_pin(dcfg: dict) -> str:
     path, need_root = pin_location(dcfg)
     if not path.exists():
-        raise FileNotFoundError(f"owner key pin missing at {path}; Angie runs the sudo command printed by `drive owner-setup`")
+        raise FileNotFoundError(f"owner key pin missing at {path}; run the sudo command printed by `drive owner-setup` (see CONTROL.md)")
     if need_root:
         for target in (path, path.parent):
             st = target.stat()
@@ -83,7 +83,7 @@ def has_passphrase(dcfg: dict) -> bool:
 
 
 def setup(dcfg: dict) -> str:
-    """OWNER, once: create the passphrase-protected key (ssh-keygen asks Angie for the passphrase)."""
+    """OWNER, once: create the passphrase-protected key (ssh-keygen asks the owner for the passphrase)."""
     key, _ = paths(dcfg)
     if key.exists():
         raise ValueError(f"owner key already exists at {key} (fingerprint {fingerprint(dcfg)})")
@@ -106,7 +106,7 @@ def sign_approval(dcfg: dict, run_dir: Path, plan_hash: str, command_id: str) ->
     """Write the approval payload and sign it. ssh-keygen asks for the owner passphrase."""
     key, _ = paths(dcfg)
     if not key.exists():
-        raise FileNotFoundError("no owner key yet: Angie runs `python3 -m pcmcp_swarm drive owner-setup` once")
+        raise FileNotFoundError("no owner key yet: run `python3 -m pcmcp_swarm drive owner-setup` once (see CONTROL.md)")
     if not has_passphrase(dcfg):
         raise RuntimeError("owner key has no passphrase; refusing to use it for approvals")
     d = run_dir / "approvals"
