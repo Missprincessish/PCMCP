@@ -6,6 +6,7 @@ The config file and the secret live OUTSIDE the repo.
 from __future__ import annotations
 
 import copy
+import json
 import os
 from pathlib import Path
 
@@ -70,6 +71,13 @@ def defaults(base: Path) -> dict:
         "fleet": {"A": 1, "B": 4, "C": 1, "E": 1, "S": 1},
         "screenshot": {"requires_owner_approval": True},
         "health": {"stale_heartbeat_seconds": 120, "slow_ratio": 0.5},
+        # MCP server owner safety gates. All default to False; MCP clients cannot enable them.
+        "mcp": {
+            "allow_real_execution": False,
+            "allow_approval": False,
+            "allow_screenshots": False,
+            "allow_analytics_read": False,
+        },
         # Swarm v2: Google Drive. See CONTROL.md and DRIVE_PLAN_SPEC.md.
         "drive": {
             "api_base": "https://www.googleapis.com",       # the fake Drive server overrides this for offline tests
@@ -77,8 +85,16 @@ def defaults(base: Path) -> dict:
             "oauth_client_file": str(base / "drive_oauth_client.json"),   # downloaded from Google Cloud Console
             "token_file": str(base / "drive_token.json"),                  # written by `drive auth`, mode 0600
             "scope": "https://www.googleapis.com/auth/drive",             # moving existing files needs full Drive scope
-            "folder_map": str(Path(__file__).resolve().parent.parent / "folder-map.json"),
+            "folder_map": str(base / "folder-map.json"),
+            "tasks_file": str(base / "text-tasks.json"),
             "runs_dir": None,                               # None = <data_dir>/drive_runs
+            "trigger": {
+                "browse_roots": {
+                    "downloads": str(Path.home() / "Downloads"),
+                    "documents": str(Path.home() / "Documents"),
+                    "icloud": str(Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"),
+                },
+            },
             # Leads (A create, B copy/move, E archive) each command a pool of sub-bots. Leads + sub-bots <= 100.
             "pools": {"A": 10, "B": 30, "E": 10, "I": 30},     # I = read-only inventory lead
             "batch_size": 100,                              # Google's max calls per batch request
@@ -112,10 +128,34 @@ def config_path(explicit: str | None = None) -> Path:
     return Path(explicit or os.environ.get("PCMCP_CONFIG") or DEFAULT_CONFIG_PATH).expanduser()
 
 
+def read_user_config(cp: Path) -> dict:
+    """Read sparse user config JSON, wrapping syntax or top-level type errors in a descriptive ValueError."""
+    try:
+        raw = read_json(cp, {})
+    except json.JSONDecodeError as e:
+        raise ValueError(
+            f"invalid JSON in config file {cp} (line {e.lineno}, column {e.colno}): {e.msg}. "
+            f"Run `python3 -m pcmcp_swarm config doctor` to diagnose."
+        ) from e
+    except UnicodeDecodeError as e:
+        raise ValueError(
+            f"could not decode config file {cp} as UTF-8: {e}. "
+            f"Run `python3 -m pcmcp_swarm config doctor` to diagnose."
+        ) from e
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"invalid config file {cp}: expected a JSON object, got {type(raw).__name__}. "
+            f"Run `python3 -m pcmcp_swarm config doctor` to diagnose."
+        )
+    return raw
+
+
 def load(explicit: str | None = None) -> dict:
     cp = config_path(explicit)
-    cfg = _merge(defaults(cp.parent), read_json(cp, {}) or {})
-    cfg["_path"] = str(config_path(explicit))
+    cfg = _merge(defaults(cp.parent), read_user_config(cp))
+    cfg["_path"] = str(cp)
     return cfg
 
 

@@ -23,7 +23,7 @@ def _ctx(args):
 
 def cmd_init(args):
     cpath = config_mod.config_path(args.config)
-    user_cfg = read_json(cpath, {}) or {}
+    user_cfg = config_mod.read_user_config(cpath)
     if args.data_dir:
         user_cfg["data_dir"] = str(Path(args.data_dir).expanduser().resolve())
     roots = set(user_cfg.get("allowed_roots", []))
@@ -48,8 +48,12 @@ def cmd_init(args):
     _keygen(cfg, force=False)
     print(f"config:   {cpath}\ndata dir: {paths['root']}\nregistry: {paths['registry']}\nkey:      {paths['registry_key']}")
     print(f"allowed roots: {cfg['allowed_roots'] or 'NONE (bots will refuse everything until you add one)'}")
+    gates = cfg.get("mcp") or {}
+    if gates:
+        gate_summary = ", ".join(f"{k}={str(bool(v)).lower()}" for k, v in gates.items())
+        print(f"mcp gates:     {gate_summary}")
     if cfg["doorbell"]["trigger"].startswith("CHANGE-ME"):
-        print("NOTE: set doorbell.trigger in the config file; until then no ring can ever be valid.")
+        print("NOTE: set doorbell.trigger with `python3 -m pcmcp_swarm config set doorbell.trigger <phrase>`; until then no ring can ever be valid.")
 
 
 def _keygen(cfg, force):
@@ -272,6 +276,8 @@ def main(argv=None):
     s.add_argument("--allow-host", action="append", default=[], help="extra Host header value to accept (e.g. a tunnel hostname)")
     s.add_argument("--allow-origin", action="append", default=[], help="extra Origin to accept")
     s.set_defaults(fn=lambda args: (_ for _ in ()).throw(SystemExit(_mcp_main(args))))
+    from . import config_cli
+    config_cli.add_parser(sub)
     from .drive import cli as drive_cli
     drive_cli.add_parser(sub)
     from .analytics import cli as analytics_cli
@@ -287,7 +293,7 @@ def main(argv=None):
     _ok = True
     try:
         args.fn(args)
-    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, DriveError, ForbiddenOperation, ConnectorError) as e:
+    except (FileNotFoundError, ValueError, RuntimeError, PermissionError, OSError, DriveError, ForbiddenOperation, ConnectorError) as e:
         _ok = False
         _reporting_end(_rep, _ok)
         sys.exit(f"error: {e}")
@@ -349,11 +355,12 @@ def _pcmcp_version():
 
 
 def _mcp_main(args=None):
+    config_path = getattr(args, "config", None) if args is not None else None
     if args is not None and getattr(args, "http", False):
         from .mcp_http import serve_http
-        return serve_http(args.host, args.port, args.allow_host, args.allow_origin)
+        return serve_http(args.host, args.port, args.allow_host, args.allow_origin, config_path=config_path)
     from .mcp_server import serve
-    return serve()
+    return serve(config_path=config_path)
 
 
 if __name__ == "__main__":
