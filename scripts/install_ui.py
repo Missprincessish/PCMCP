@@ -16,7 +16,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC, UI = ROOT / "ui_src", ROOT / "pcmcp_swarm" / "analytics" / "ui"
+CANONICAL_CLIENT = ROOT / "pcmcp_swarm" / "analytics" / "frontend" / "pcmcp-client.js"
+DUPLICATE_CLIENT = SRC / "src" / "pcmcp" / "pcmcp-client.js"
 STATIC_EXTRAS = ("favicon.png", "pcmcp-official-logo.png", "robots.txt")
+
+
+def verify_single_source_client(require_canonical: bool = True):
+    if require_canonical and not CANONICAL_CLIENT.is_file():
+        raise SystemExit(f"canonical client missing: {CANONICAL_CLIENT}")
+    if DUPLICATE_CLIENT.exists():
+        raise SystemExit(
+            f"duplicate client found at {DUPLICATE_CLIENT}; ui_src must import @pcmcp-client from {CANONICAL_CLIENT}"
+        )
 
 
 def _load_expected_bundle(dist: Path):
@@ -99,6 +110,8 @@ def main(argv=None):
     parser.add_argument("--no-build", action="store_true", help="Skip running `vite build` and use existing ui_src/dist.")
     parser.add_argument("--check", action="store_true", help="Verify committed UI bundle matches ui_src/dist without modifying files.")
     args = parser.parse_args(argv)
+
+    verify_single_source_client(require_canonical=not args.no_build or (SRC / "src").is_dir())
 
     if not args.no_build:
         env = {k: v for k, v in os.environ.items() if k != "FIGMA_PUBLIC_URL"}  # shipped UI is served from /

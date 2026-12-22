@@ -1,6 +1,6 @@
 // AI Agents, Advertising and Business pages (1.5.0): several real sources per page, each its own card. Real values only.
 import { useEffect, useState } from 'react'
-import type { Connection, MetricInfo } from './pcmcp-client.js'
+import type { Connection, MetricInfo } from '@pcmcp-client'
 import { useLive, ago, formatValue, metricLabel, LiveStatusBar, LiveHistory } from './live'
 import { StatusPill, pillFor, statusDetail, canPickFolder, pickFolder } from './files'
 
@@ -50,7 +50,7 @@ export function SourcesPage({ territory, range, notify, openModal }: { territory
   const anyTracking = mine.some(c => pillFor(c) === 'tracking')
   return <div className="dashboard-page sources-page" data-sources-page={territory}>
     <div className="page-heading"><div><span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><StatusPill kind={anyTracking ? 'tracking' : 'notconnected'} /> {title.toUpperCase()}</span><h1>{title}</h1><p>{sub}</p></div></div>
-    {L.status !== 'paired' && <LiveStatusBar openModal={openModal} notify={notify} />}
+    {(L.status !== 'paired' || L.failedEndpoints.length > 0) && <LiveStatusBar openModal={openModal} notify={notify} />}
     {territory === 'business' && L.status === 'paired' && <Funnel />}
     {L.status === 'paired' && <>
       {mine.length > 0 && (
