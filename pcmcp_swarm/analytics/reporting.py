@@ -152,11 +152,19 @@ def _record_history(paths, result: str, ev: dict):
 
 def history(paths, limit: int = 50) -> list:
     """Newest first. 'sent' means the receiver accepted it; 'rejected' means it was NOT delivered and is never retried."""
-    return read_jsonl(_history_path(paths))[-max(1, min(int(limit), 500)):][::-1]
+    try:
+        rows = read_jsonl(_history_path(paths))
+    except OSError:
+        return []
+    return rows[-max(1, min(int(limit), 500)):][::-1]
 
 
 def _load(paths) -> dict:
-    return read_json(_state_path(paths)) or {}
+    try:
+        data = read_json(_state_path(paths))
+    except (json.JSONDecodeError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _save(paths, d):
@@ -318,7 +326,7 @@ def _mark_shown(paths) -> bool:
             s["notice_version"], s["notice_shown_at"] = NOTICE_VERSION, now_iso()
             _save(paths, s)
             return True
-    except LockBusy:
+    except (LockBusy, OSError):
         return False
 
 
@@ -376,8 +384,8 @@ def record(paths, command: str, ok: bool, day: str = None, surface: str = None):
             if surf:
                 c["surface"] = surf
             _save(paths, s)
-    except LockBusy:
-        return          # bounded wait elapsed: this one use is not counted
+    except (LockBusy, OSError):
+        return          # bounded wait elapsed or storage unwritable: this one use is not counted
 
 
 def _install_id(s, paths=None):

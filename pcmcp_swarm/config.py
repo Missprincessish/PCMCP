@@ -115,8 +115,12 @@ def defaults(base: Path) -> dict:
 
 
 def _merge(base: dict, over: dict) -> dict:
+    if over is None:
+        return copy.deepcopy(base)
+    if not isinstance(over, dict):
+        raise ValueError(f"config override must be a JSON object, got {type(over).__name__}")
     out = copy.deepcopy(base)
-    for k, v in (over or {}).items():
+    for k, v in over.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)
         else:
@@ -142,8 +146,6 @@ def read_user_config(cp: Path) -> dict:
             f"could not decode config file {cp} as UTF-8: {e}. "
             f"Run `python3 -m pcmcp_swarm config doctor` to diagnose."
         ) from e
-    if raw is None:
-        return {}
     if not isinstance(raw, dict):
         raise ValueError(
             f"invalid config file {cp}: expected a JSON object, got {type(raw).__name__}. "
