@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import stat
 from pathlib import Path
 
 from . import plans as plans_mod
@@ -36,10 +37,18 @@ def discover(root: Path, scfg: dict) -> list:
             p = Path(dirpath) / name
             if name in ignore or p.is_symlink() or name.endswith(".pcmcp-tmp"):
                 continue
-            st = p.stat()
+            try:
+                st = p.stat()
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                digest = sha256_file(p)
+            except OSError:
+                continue
+            if not digest:
+                continue
             out.append({"path": str(p), "rel": p.relative_to(root).as_posix(), "name": name,
                         "ext": p.suffix.lower(), "size": st.st_size, "mtime": int(st.st_mtime),
-                        "sha256": sha256_file(p)})
+                        "sha256": digest})
     out.sort(key=lambda f: f["rel"])
     return out
 
@@ -66,11 +75,13 @@ def build_plan(root: str, cfg: dict, registry: dict, source: dict) -> tuple:
     deletes, archive_groups, moves = [], {}, []
     for f in files:
         f["category"] = _category(f["ext"], scfg)
-        if scfg.get("delete_exact_duplicates") and f["sha256"] in seen_hash:
+        has_dedup_hash = f["size"] > 0 and bool(f.get("sha256"))
+        if scfg.get("delete_exact_duplicates") and has_dedup_hash and f["sha256"] in seen_hash:
             f["decision"] = f"duplicate of {seen_hash[f['sha256']]}"
             deletes.append(f)
             continue
-        seen_hash.setdefault(f["sha256"], f["rel"])
+        if has_dedup_hash:
+            seen_hash.setdefault(f["sha256"], f["rel"])
         if cutoff is not None and f["mtime"] < cutoff:
             f["decision"] = f"archive (modified before {scfg['archive_before']})"
             archive_groups.setdefault(f["category"], []).append(f)

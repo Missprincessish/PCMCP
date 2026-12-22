@@ -192,14 +192,22 @@ class TestRunnerAndRollbackBatchFsync(unittest.TestCase):
                 fsync_by_path: collections.Counter[str] = collections.Counter()
                 real_fsync = os.fsync
                 real_open = open
+                real_os_open = os.open
                 fd_map: dict[int, str] = {}
                 fd_lock = threading.Lock()
 
                 def spy_open(file, *args, **kwargs):
                     f = real_open(file, *args, **kwargs)
-                    with fd_lock:
-                        fd_map[f.fileno()] = os.path.realpath(file)
+                    if not isinstance(file, int):
+                        with fd_lock:
+                            fd_map[f.fileno()] = os.path.realpath(file)
                     return f
+
+                def spy_os_open(path, *args, **kwargs):
+                    fd = real_os_open(path, *args, **kwargs)
+                    with fd_lock:
+                        fd_map[fd] = os.path.realpath(path)
+                    return fd
 
                 def spy_fsync(fd):
                     with fd_lock:
@@ -222,7 +230,7 @@ class TestRunnerAndRollbackBatchFsync(unittest.TestCase):
 
                 runner.client.batch = spy_batch
 
-                with mock.patch("builtins.open", side_effect=spy_open), mock.patch("os.fsync", side_effect=spy_fsync):
+                with mock.patch("builtins.open", side_effect=spy_open), mock.patch("os.open", side_effect=spy_os_open), mock.patch("os.fsync", side_effect=spy_fsync):
                     st = runner.execute()
 
                 self.assertEqual(st["state"], "done")
@@ -259,7 +267,7 @@ class TestRunnerAndRollbackBatchFsync(unittest.TestCase):
                 rb.client.batch = spy_rb_batch
                 fsync_by_path.clear()
 
-                with mock.patch("builtins.open", side_effect=spy_open), mock.patch("os.fsync", side_effect=spy_fsync):
+                with mock.patch("builtins.open", side_effect=spy_open), mock.patch("os.open", side_effect=spy_os_open), mock.patch("os.fsync", side_effect=spy_fsync):
                     rb_st = rb.execute()
 
                 self.assertEqual(rb_st["state"], "done")

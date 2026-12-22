@@ -60,15 +60,21 @@ class Core:
         self.db: sqlite3.Connection = store.db
         self.receipts_path = receipts_path
         self.redact = [r for r in redact if r]
-        self.db.executescript("""
-        CREATE TABLE IF NOT EXISTS states(source TEXT, entity TEXT, type TEXT, fields TEXT, observed_at TEXT,
-            last_seen TEXT, status TEXT, PRIMARY KEY(source, entity));
-        CREATE TABLE IF NOT EXISTS changes(event_id TEXT PRIMARY KEY, source TEXT, entity TEXT, ctype TEXT,
-            prev TEXT, cur TEXT, observed_at TEXT, recorded_at TEXT, provenance TEXT);
-        CREATE TABLE IF NOT EXISTS rules(id TEXT PRIMARY KEY, spec TEXT);
-        CREATE TABLE IF NOT EXISTS source_status(source TEXT PRIMARY KEY, status TEXT, last_ok TEXT, last_error TEXT, checked_at TEXT);
-        """)
-        self.db.commit()
+        existing = {
+            r[0] for r in self.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('states','changes','rules','source_status')"
+            )
+        }
+        if len(existing) < 4:
+            self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS states(source TEXT, entity TEXT, type TEXT, fields TEXT, observed_at TEXT,
+                last_seen TEXT, status TEXT, PRIMARY KEY(source, entity));
+            CREATE TABLE IF NOT EXISTS changes(event_id TEXT PRIMARY KEY, source TEXT, entity TEXT, ctype TEXT,
+                prev TEXT, cur TEXT, observed_at TEXT, recorded_at TEXT, provenance TEXT);
+            CREATE TABLE IF NOT EXISTS rules(id TEXT PRIMARY KEY, spec TEXT);
+            CREATE TABLE IF NOT EXISTS source_status(source TEXT PRIMARY KEY, status TEXT, last_ok TEXT, last_error TEXT, checked_at TEXT);
+            """)
+            self.db.commit()
 
     # -- receipts -----------------------------------------------------------
     def receipt(self, kind, source, **kw):

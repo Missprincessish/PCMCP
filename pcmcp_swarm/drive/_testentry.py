@@ -22,7 +22,7 @@ def _test_pin_location(dcfg: dict) -> tuple:
 
 
 def _fake_capture(target, out_path) -> None:
-    """Selftest only: never capture Angie's real screen; write a tiny valid PNG instead."""
+    """Selftest only: never capture the real screen; write a tiny valid PNG instead."""
     import base64
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))

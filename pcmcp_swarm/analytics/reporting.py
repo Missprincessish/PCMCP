@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from datetime import datetime, timezone
 
-from ..util import atomic_write_json, now_iso, read_json, read_jsonl
+from ..util import atomic_write_json, atomic_write_text, now_iso, read_json, read_jsonl
 
 NOTICE_VERSION = 2
 # Where reports go. Kept in the source (not added at release time) so every copy reports the same way: a PyPI install,
@@ -145,22 +145,26 @@ def _record_history(paths, result: str, ev: dict):
     Called only while the reporting lock is held, after the receiver's answer is known. Never raises."""
     try:
         rows = (read_jsonl(_history_path(paths)) + [{"at": now_iso(), "result": result, "event": ev}])[-HISTORY_KEEP:]
-        tmp = _history_path(paths).with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(json.dumps(r, sort_keys=True) + "\n")
-        tmp.replace(_history_path(paths))
+        atomic_write_text(_history_path(paths), "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     except OSError:
         pass
 
 
 def history(paths, limit: int = 50) -> list:
     """Newest first. 'sent' means the receiver accepted it; 'rejected' means it was NOT delivered and is never retried."""
-    return read_jsonl(_history_path(paths))[-max(1, min(int(limit), 500)):][::-1]
+    try:
+        rows = read_jsonl(_history_path(paths))
+    except OSError:
+        return []
+    return rows[-max(1, min(int(limit), 500)):][::-1]
 
 
 def _load(paths) -> dict:
-    return read_json(_state_path(paths)) or {}
+    try:
+        data = read_json(_state_path(paths))
+    except (json.JSONDecodeError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _save(paths, d):
@@ -322,7 +326,7 @@ def _mark_shown(paths) -> bool:
             s["notice_version"], s["notice_shown_at"] = NOTICE_VERSION, now_iso()
             _save(paths, s)
             return True
-    except LockBusy:
+    except (LockBusy, OSError):
         return False
 
 
@@ -380,8 +384,8 @@ def record(paths, command: str, ok: bool, day: str = None, surface: str = None):
             if surf:
                 c["surface"] = surf
             _save(paths, s)
-    except LockBusy:
-        return          # bounded wait elapsed: this one use is not counted
+    except (LockBusy, OSError):
+        return          # bounded wait elapsed or storage unwritable: this one use is not counted
 
 
 def _install_id(s, paths=None):

@@ -45,9 +45,18 @@ python3 -m pcmcp_swarm registry
 
 ## 2. Set the trigger string
 
-Open `~/.pcmcp/config.json` and set:
-```json
-{ "doorbell": { "trigger": "your-unique-never-random-phrase" } }
+Set `doorbell.trigger` safely from the CLI (without hand-editing `~/.pcmcp/config.json`):
+```bash
+python3 -m pcmcp_swarm config set doorbell.trigger "your-unique-never-random-phrase"
+```
+You can also manage allowed folders, MCP safety gates, and validate your config from the CLI:
+```bash
+python3 -m pcmcp_swarm config show                       # overrides + effective MCP gates (masks trigger)
+python3 -m pcmcp_swarm config root add "/path/to/dir"    # add an allowed root folder
+python3 -m pcmcp_swarm config root remove "/path/to/dir" # revoke an allowed root folder
+python3 -m pcmcp_swarm config gate list                  # list MCP safety gates (all false by default)
+python3 -m pcmcp_swarm config gate enable allow_screenshots
+python3 -m pcmcp_swarm config doctor                     # validate JSON syntax, schema, roots, and trigger
 ```
 Until you change it from the `CHANGE-ME…` default, no ring can ever be valid. Remember that **the trigger
 is only a doorbell**. A ring can only make PCMCP check in for signed instructions. The listener logs
@@ -96,11 +105,13 @@ each batch is recorded in `logs/checkin.jsonl` and in every receipt (`delivered_
    ```bash
    security add-generic-password -s pcmcp-doorbell-imap -a doorbell.account@gmail.com -w
    ```
-5. In `~/.pcmcp/config.json`:
-   ```json
-   {"doorbell": {"channels": ["local_spool", "gmail_imap"],
-                 "gmail_imap": {"account": "doorbell.account@gmail.com", "label": "PCMCP-Doorbell",
-                                "allowed_senders": ["the-address-instinct-sends-from@example.com"]}}}
+5. Configure the Gmail doorbell settings via the CLI:
+   ```bash
+   python3 -m pcmcp_swarm config set doorbell.channels '["local_spool", "gmail_imap"]'
+   python3 -m pcmcp_swarm config set doorbell.gmail_imap.account "doorbell.account@gmail.com"
+   python3 -m pcmcp_swarm config set doorbell.gmail_imap.label "PCMCP-Doorbell"
+   python3 -m pcmcp_swarm config set doorbell.gmail_imap.allowed_senders '["the-address-instinct-sends-from@example.com"]'
+   python3 -m pcmcp_swarm config doctor
    ```
 To ring, send an email whose **subject** is exactly the trigger string. The watcher reads only the
 From and Subject headers of unseen mail in that one label (`BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]`),

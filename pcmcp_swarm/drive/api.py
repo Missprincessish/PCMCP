@@ -25,7 +25,7 @@ import uuid
 import webbrowser
 from pathlib import Path
 
-from ..util import read_json
+from ..util import atomic_write_json, read_json
 
 RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
 TRANSIENT = {500, 502, 503, 504}
@@ -102,7 +102,7 @@ class Throttle:
             self.cool_until = max(self.cool_until, time.monotonic() + seconds)
 
 
-# ---------------------------------------------------------------- OAuth (Angie signs in once)
+# ---------------------------------------------------------------- OAuth (owner signs in once)
 
 def _client_info(dcfg: dict) -> dict:
     data = read_json(Path(dcfg["oauth_client_file"]).expanduser())
@@ -115,7 +115,7 @@ def _client_info(dcfg: dict) -> dict:
 
 
 def authorize(dcfg: dict, open_browser: bool = True, timeout: int = 300) -> Path:
-    """Loopback + PKCE sign-in. Angie signs in in her browser; the token is saved with mode 0600."""
+    """Loopback + PKCE sign-in. The owner signs in via browser; the token is saved with mode 0600."""
     info = _client_info(dcfg)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -171,10 +171,7 @@ def _save_token(dcfg: dict, tok: dict, keep_refresh: str | None = None) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     rec = {"access_token": tok["access_token"], "refresh_token": tok.get("refresh_token") or keep_refresh,
            "expires_at": time.time() + int(tok.get("expires_in", 3600)) - 60, "scope": tok.get("scope")}
-    fd = os.open(str(p) + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(rec, f)
-    os.replace(str(p) + ".tmp", p)
+    atomic_write_json(p, rec, mode=0o600, indent=None, sort_keys=False)
     return p
 
 
@@ -203,7 +200,7 @@ class DriveClient:
             if self._tok is None:
                 self._tok = read_json(Path(self.dcfg["token_file"]).expanduser())
                 if not self._tok:
-                    raise FileNotFoundError("not signed in: run `python3 -m pcmcp_swarm drive auth` (Angie, once)")
+                    raise FileNotFoundError("not signed in: run `python3 -m pcmcp_swarm drive auth` (owner, once; see CONTROL.md)")
             if time.time() >= self._tok["expires_at"]:
                 info = _client_info(self.dcfg)
                 new = _token_post(info, {"refresh_token": self._tok["refresh_token"], "grant_type": "refresh_token"})
