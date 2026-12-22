@@ -5,6 +5,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -15,9 +18,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ui_src/pnpm-lock.yaml
       - name: Run unit tests and selftests
         env:
           PCMCP_NO_REAL_REPORTS: "1"
@@ -27,6 +35,11 @@ jobs:
           python3 -m pcmcp_swarm.mcp_http_selftest
           python3 -m pcmcp_swarm.analytics.selftest
           python3 -m pcmcp_swarm.analytics.frontend_check
+      - name: Install dashboard dependencies
+        working-directory: ui_src
+        run: pnpm install --frozen-lockfile
+      - name: Verify committed UI bundle matches ui_src
+        run: python3 scripts/install_ui.py --check
       - name: Verify UI bundle provenance
         run: |
           python3 - <<'PY'
@@ -51,13 +64,59 @@ jobs:
           print(f"UI provenance OK: {js[0]}, {css[0]}")
           PY
 
-  build:
+  build-macos-app:
     needs: verify
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile universal macOS app shell
+        run: sh pcmcp_swarm/app/build.sh
+      - name: Verify universal architectures and write checksums
+        run: |
+          ARCHS="$(lipo -archs pcmcp_swarm/app/bin/PCMCP)"
+          echo "Built architectures: $ARCHS"
+          for arch in arm64 x86_64; do
+            case " $ARCHS " in
+              *" $arch "*) ;;
+              *)
+                echo "Missing required architecture: $arch (got: $ARCHS)" >&2
+                exit 1
+                ;;
+            esac
+          done
+          mkdir -p "${{ runner.temp }}/macos-app-staging"
+          cp pcmcp_swarm/app/bin/PCMCP pcmcp_swarm/app/bin/AppIcon.icns "${{ runner.temp }}/macos-app-staging/"
+          (cd "${{ runner.temp }}/macos-app-staging" && shasum -a 256 PCMCP AppIcon.icns > SHA256SUMS)
+          cat "${{ runner.temp }}/macos-app-staging/SHA256SUMS"
+      - name: Upload universal macOS app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-shell-universal
+          path: |
+            ${{ runner.temp }}/macos-app-staging/PCMCP
+            ${{ runner.temp }}/macos-app-staging/AppIcon.icns
+            ${{ runner.temp }}/macos-app-staging/SHA256SUMS
+          if-no-files-found: error
+
+  build:
+    needs: [verify, build-macos-app]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Download universal macOS app artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-app-shell-universal
+          path: ${{ runner.temp }}/macos-app-staging
+      - name: Verify macOS app checksums and install binaries
+        run: |
+          (cd "${{ runner.temp }}/macos-app-staging" && sha256sum -c SHA256SUMS)
+          install -m 0755 "${{ runner.temp }}/macos-app-staging/PCMCP" pcmcp_swarm/app/bin/PCMCP
+          install -m 0644 "${{ runner.temp }}/macos-app-staging/AppIcon.icns" pcmcp_swarm/app/bin/AppIcon.icns
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -89,27 +148,49 @@ jobs:
           js = list(assets.glob("index-*.js"))
           css = list(assets.glob("index-*.css"))
           assert len(js) == 1 and len(css) == 1, f"Unexpected UI assets in wheel: {list(assets.iterdir())}"
+          app_bin = pkg / "app" / "bin"
+          assert (app_bin / "PCMCP").is_file(), f"Missing {app_bin / 'PCMCP'}"
+          assert (app_bin / "AppIcon.icns").is_file(), f"Missing {app_bin / 'AppIcon.icns'}"
+          assert not (app_bin / "SHA256SUMS").exists(), f"Unexpected SHA256SUMS in {app_bin}"
           print(f"Wheel smoke test OK: {pkg} ({js[0].name}, {css[0].name})")
           PY
           )
           rm -rf /tmp/pcmcp-wheel-smoke
+      - name: Generate distribution checksums
+        run: |
+          mkdir -p "${{ runner.temp }}/release-checksums"
+          (cd dist && sha256sum *) > "${{ runner.temp }}/release-checksums/SHA256SUMS.txt"
+          cat "${{ runner.temp }}/release-checksums/SHA256SUMS.txt"
+      - name: Upload distribution checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-checksums
+          path: ${{ runner.temp }}/release-checksums/SHA256SUMS.txt
+          if-no-files-found: error
       - name: Upload built distributions
         uses: actions/upload-artifact@v4
         with:
           name: pypi-dist-${{ github.run_id }}
           path: dist/
+          if-no-files-found: error
 
   publish:
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
+      attestations: write
     steps:
       - name: Download built distributions
         uses: actions/download-artifact@v4
         with:
           name: pypi-dist-${{ github.run_id }}
           path: dist/
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/*'
       - name: Publish to PyPI (trusted publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
