@@ -1,7 +1,7 @@
 """`pcmcp app`: put a real PCMCP app in ~/Applications and open it (macOS). No Terminal needed after this one command.
 
-The app shell is a small prebuilt universal binary shipped inside this package (bin/PCMCP, built from PCMCPApp.swift by
-build.sh). This command assembles the .app bundle on YOUR Mac (so macOS does not treat it as a download from the
+The app shell is a small prebuilt universal binary (bin/PCMCP, built from PCMCPApp.swift by build.sh). Only the Mac
+download of PCMCP contains it (scripts/split_wheels.py); Linux and Windows installs don't carry it. This command assembles the .app bundle on YOUR Mac (so macOS does not treat it as a download from the
 internet), records which Python runs PCMCP (this one), signs it ad hoc for this computer, and opens it.
 Re-running it (e.g. after an update) refreshes the app in place. `pcmcp app --remove` moves it to the Trash.
 """
@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -74,7 +76,17 @@ def install(
         raise SystemExit("--port must be between 1 and 65535")
     binary = HERE / "bin" / "PCMCP"
     if not binary.is_file():
-        raise SystemExit("This PCMCP package has no app shell (bin/PCMCP missing). Reinstall PCMCP 1.5.0 or newer.")
+        mac = platform.mac_ver()[0]           # e.g. "12.6.1"; "" if macOS doesn't say
+        try:
+            too_old = bool(mac) and tuple(int(x) for x in mac.split(".")[:2]) < (12, 0)
+        except ValueError:
+            too_old = False
+        if too_old:
+            raise SystemExit(f"The PCMCP app needs macOS 12 or newer (this Mac runs {mac}). Everything else works: "
+                             f"{shlex.join([sys.executable, '-m', 'pcmcp_swarm', 'analytics', 'serve', '--allow-manage'])}")
+        raise SystemExit("This copy of PCMCP has no Mac app inside it (it was installed from the non-Mac download or from "
+                         "source). Get the Mac download with: "
+                         + shlex.join([sys.executable, "-m", "pip", "install", "--force-reinstall", "--no-cache-dir", "--only-binary", "pcmcp", "pcmcp"]))
     tmp = app.with_name(".PCMCP-building.app")
     shutil.rmtree(tmp, ignore_errors=True)
     (tmp / "Contents" / "MacOS").mkdir(parents=True)
