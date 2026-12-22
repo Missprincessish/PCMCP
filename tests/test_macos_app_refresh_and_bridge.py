@@ -190,7 +190,8 @@ class SwiftShellContractTests(unittest.TestCase):
         self.assertIn('case "requestNotifications":', self.swift)
 
     def test_bridge_origin_guard_and_callbacks_present(self):
-        self.assertIn('guard msg.frameInfo.isMainFrame, o.protocol == "http", o.host == "127.0.0.1", o.port == launch.port', self.swift)
+        self.assertIn("guard msg.webView === self.web,", self.swift)
+        self.assertIn('msg.frameInfo.isMainFrame, o.protocol == "http", o.host == "127.0.0.1", o.port == launch.port', self.swift)
         self.assertIn("window.__pcmcpResult", self.swift)
         self.assertIn('status: "canceled"', self.swift)
         self.assertIn('status: "saved"', self.swift)
@@ -210,8 +211,8 @@ class SwiftShellContractTests(unittest.TestCase):
         start = self.swift.index("@objc func reload()")
         end = self.swift.index("@objc func openBrowser()")
         reload_body = self.swift[start:end]
-        self.assertIn("self.health()", reload_body)
-        self.assertIn("self.ensureServer()", reload_body)
+        self.assertIn("self.isTrackedServerHealthy()", reload_body)
+        self.assertIn("self.requestServerStart(", reload_body)
         self.assertIn("didFailProvisionalNavigation", self.swift)
         self.assertIn("didFail n: WKNavigation!", self.swift)
         self.assertIn("webViewWebContentProcessDidTerminate", self.swift)
