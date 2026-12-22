@@ -2,6 +2,7 @@
 That file holds no secrets, only references to them (secret_store specs)."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import re
 
 from . import connectors
@@ -31,11 +32,7 @@ class Engine:
         return read_json(self.cfile, {"schema": "pcmcp.connections", "schema_version": 1, "connections": {}})
 
     def _save(self, d):
-        atomic_write_json(self.cfile, d)
-        try:
-            self.cfile.chmod(0o600)
-        except OSError:
-            pass
+        atomic_write_json(self.cfile, d, mode=0o600)
 
     def list(self) -> list:
         return list(self._load()["connections"].values())
@@ -153,10 +150,13 @@ class Engine:
         return self.store.delete_connection(cid) if purge else 0
 
     # -- collecting ---------------------------------------------------------
-    def collect(self, cid=None) -> list:
-        d = self._load()
+    def collect(self, cid=None, lock=None) -> list:
+        guard = lock if lock is not None else nullcontext()
+        with guard:
+            snapshot = list(self._load()["connections"].values())
         results = []
-        for c in d["connections"].values():
+        updates = {}
+        for c in snapshot:
             if cid and c["id"] != cid:
                 continue
             if not c["enabled"] or not c["metrics"]:
@@ -192,9 +192,22 @@ class Engine:
                         detail = detail.replace(sec, "***")
             if status == "error":
                 self.core.source_failed(c["id"], detail)
-            c["last_collected"], c["last_status"] = now_iso(), (status if not detail else f"{status}: {detail[:400]}")
+            last_collected = now_iso()
+            last_status = status if not detail else f"{status}: {detail[:400]}"
+            updates[c["id"]] = (last_collected, last_status)
             results.append({"connection": c["id"], "status": status, "detail": detail[:400], "samples": n})
-        self._save(d)
+        if updates:
+            with guard:
+                d = self._load()
+                changed = False
+                for conn_id, (last_collected, last_status) in updates.items():
+                    cur = d["connections"].get(conn_id)
+                    if cur is not None:
+                        cur["last_collected"] = last_collected
+                        cur["last_status"] = last_status
+                        changed = True
+                if changed:
+                    self._save(d)
         self.store.prune(self.cfg.get("analytics", {}).get("retention_days", DEFAULT_RETENTION_DAYS))
         return results
 

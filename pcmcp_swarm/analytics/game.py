@@ -19,7 +19,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
-from ..util import parse_iso
+from ..util import atomic_write_json as _util_atomic_write_json, parse_iso
 from .core import threshold_alerting
 
 ISO = "%Y-%m-%dT%H:%M:%S%z"
@@ -98,11 +98,7 @@ def _state_path(paths):
 
 
 def _atomic_write_json(path, obj):
-    path = str(path)
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"   # unique: concurrent writers never share it
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps(obj, indent=1) + "\n")
-    os.replace(tmp, path)
+    _util_atomic_write_json(path, obj, indent=1, sort_keys=False)
 
 
 def load_config(paths):
