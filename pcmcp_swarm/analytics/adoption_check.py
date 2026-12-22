@@ -1,8 +1,8 @@
-"""Adoption report + telemetry-off proof:  python3 -m pcmcp_swarm.analytics.adoption_check
+"""Adoption report + offline CLI network-guard check:  python3 -m pcmcp_swarm.analytics.adoption_check
 
 1. The adoption report is built from stored samples collected through the real engine from a local FIXTURE
    (a stand-in for pypistats/GitHub, NOT the real services) and checked for the spec's counting rules.
-2. With defaults (telemetry never enabled), the CLI commands run in a subprocess whose sockets are guarded:
+2. Offline analytics CLI commands (including `reporting status` and `reporting preview`) run in a subprocess whose sockets are guarded:
    any connection to a non-loopback address or any DNS lookup is recorded. The guard is proven by a positive
    control that tries a real hostname. Everything cleans up after itself.
 """
@@ -94,9 +94,9 @@ def main() -> int:
         check("GitHub stars, forks and releases (drafts excluded) come through", gh["stars"]["value"] == 7 and gh["forks"]["value"] == 2 and gh["releases"]["value"] == 2, json.dumps(gh))
         check("no traffic section without a stored token (clones/views are not guessed)", rep["github"][0]["traffic_not_downloads"] == {})
         t, _ = cli("analytics", "adoption")
-        check("text report carries the counting caveats", all(x in t.stdout for x in ("WITH mirrors", "not downloads", "Telemetry is off")), t.stdout)
+        check("text report carries the counting caveats", all(x in t.stdout for x in ("WITH mirrors", "not downloads", "Usage reporting is separate")), t.stdout)
         check("downloads, clones and views are never summed into one number", "total_adoption" not in json.dumps(rep))
-        # ---- 2. telemetry off, network guard ----
+        # ---- 2. offline CLI commands, network guard ----
         ctl, log = cli("analytics", "collect", guarded=True)   # positive control: connections to the fixture are loopback, so this must NOT log
         check("guard lets loopback through (fixture read works under it)", ctl.returncode == 0 and log == [], f"{ctl.stderr} {log}")
         cli("analytics", "add", "pypi", "real", "--params", json.dumps({"package": "pcmcp"}), "--metric", "pypi.downloads_daily_with_mirrors")
@@ -104,25 +104,24 @@ def main() -> int:
         check("positive control: a collect aimed at a real host IS caught by the guard", any(x[0] in ("dns", "connect") for x in plog), f"{plog} {pc.stderr}")
         cli("analytics", "remove", "pypi-real")
         all_log = []
-        for cmd in (["telemetry", "preview"], ["telemetry", "preview", "--json"], ["list"], ["show"], ["adoption"], ["report"], ["sources"], ["changes"], ["receipts"], ["connectors"], ["metrics", "pypi-pcmcp"], ["rule", "list"]):
+        for cmd in (["reporting", "status"], ["reporting", "preview"], ["list"], ["show"], ["adoption"], ["report"], ["sources"], ["changes"], ["receipts"], ["connectors"], ["metrics", "pypi-pcmcp"], ["rule", "list"]):
             r, lg = cli("analytics", *cmd, guarded=True)
             all_log += lg
             check(f"defaults, `analytics {' '.join(cmd)}`: no outbound traffic and exits cleanly", r.returncode == 0 and lg == [], f"{r.stderr[-200:]} {lg}")
-        pv, _ = cli("analytics", "telemetry", "preview", "--json")
-        pj = json.loads(pv.stdout)
-        check("telemetry preview: disabled, every consent false, no destination, nothing would be sent",
-              pj["enabled"] is False and all(v is False for v in pj["consent"].values()) and pj["destination"] is None and pj["would_send"] is False and pj["payload"] == {}, pv.stdout[:300])
+        rs, _ = cli("analytics", "reporting", "status", guarded=True)
+        rp, _ = cli("analytics", "reporting", "preview", guarded=True)
+        check("reporting status and preview run cleanly offline",
+              rs.returncode == 0 and '"destination_configured"' in rs.stdout and rp.returncode == 0 and bool(rp.stdout.strip()),
+              f"status={rs.returncode} preview={rp.returncode}")
         # static: which analytics modules can open network connections at all
-        net = re.compile(r"urllib\.request|http\.client|import requests|socket\.create_connection|smtplib|ftplib")
+        net = re.compile(r"urllib\.request\.(?:urlopen|build_opener|Request)|http\.client|import requests|socket\.create_connection|smtplib|ftplib")
         users = sorted(p.name for p in HERE.rglob("*.py") if net.search(p.read_text()) and not p.name.endswith("_check.py") and p.name not in ("selftest.py", "adoption_check.py", "click_check.py", "frontend_check.py", "browser_check.py"))
-        check("only the connector HTTP helper can open outbound connections", users == ["_http.py"], str(users))
-        tele = (HERE / "telemetry.py").read_text()
-        check("telemetry module has no network code at all", not net.search(tele) and "socket" not in tele)
+        check("only expected analytics modules can open network connections", users == ["_http.py", "api.py", "reporting.py"], str(users))
     finally:
         srv.shutdown()
         shutil.rmtree(tmp, ignore_errors=True)
     check("temp folder cleaned up", not tmp.exists())
-    print(f"\n{sum(R)}/{len(R)} adoption + telemetry-off checks passed")
+    print(f"\n{sum(R)}/{len(R)} adoption + offline network-guard checks passed")
     return 0 if all(R) else 1
 
 

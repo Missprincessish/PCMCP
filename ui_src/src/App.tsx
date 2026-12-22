@@ -610,7 +610,7 @@ function PrivacyDashboard({ notify, openModal , showDemo}: { notify: (s: string)
 }
 
 function PrivacyCard({ title, detail, amount, enabled, setEnabled }: { title: string; detail: string; amount: string; enabled: boolean; setEnabled?: (v:boolean)=>void }) {
-  return <article className="privacy-card"><div><Icon name={title.includes('Local')?'folder':title.includes('External')?'plug':title.includes('telemetry')?'pulse':'shield'}/><ToggleSwitch checked={enabled} onChange={setEnabled} disabled={!setEnabled} label={title} /></div><h3>{title}</h3><p>{detail}</p><footer><span>{amount}</span><em>{enabled?'Enabled':'Disabled'}</em></footer></article>
+  return <article className="privacy-card"><div><Icon name={title.includes('Local')?'folder':title.includes('External')?'plug':'shield'}/><ToggleSwitch checked={enabled} onChange={setEnabled} disabled={!setEnabled} label={title} /></div><h3>{title}</h3><p>{detail}</p><footer><span>{amount}</span><em>{enabled?'Enabled':'Disabled'}</em></footer></article>
 }
 
 function Settings({ notify }: { notify: (s:string)=>void }) {

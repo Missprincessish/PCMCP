@@ -86,7 +86,7 @@ for line in sys.stdin:
 def main(argv=None) -> int:
     os.environ["PCMCP_NO_REAL_REPORTS"] = "1"   # a selftest never sends a real usage report (set only when run as a selftest, never on import; its child processes inherit this)
     from pcmcp_swarm import config as config_mod
-    from pcmcp_swarm.analytics import connectors, telemetry, notion_report
+    from pcmcp_swarm.analytics import connectors, notion_report
     from pcmcp_swarm.analytics.connectors import ConnectorError, mcp_client
     from pcmcp_swarm.analytics.engine import Engine
     from pcmcp_swarm.analytics.core import observation
@@ -231,36 +231,6 @@ def main(argv=None) -> int:
             ok = True
         check("MCP argv must be a list, never a shell string", ok)
 
-        # --- telemetry: off, no network ----------------------------------------------------
-        real = socket.socket.connect
-        def boom(*a, **k): raise AssertionError("network used")
-        socket.socket.connect = boom
-        try:
-            p = telemetry.preview(cfg, paths, eng); no_net = True
-        except AssertionError:
-            no_net = False
-        finally:
-            socket.socket.connect = real
-        check("telemetry is off by default and preview touches no network", no_net and p["enabled"] is False and p["would_send"] is False and p["payload"] == {})
-        payload = json.dumps(p)
-        check("telemetry preview carries no paths, names or secrets", str(tmp) not in payload and "synthetic" not in payload and TOKEN not in payload)
-
-        # --- telemetry allowlist + consent ---------------------------------------------------
-        bad_ok = 0
-        for bad in ({"path": "/Users/x"}, {"os_family": "Darwin 14.2 MacBook-Pro-of-Sam"}, {"feature_counters": {"/etc/passwd": 1}},
-                    {"feature_counters": {"ok": "many"}}, {"install_token": "sam@example.com"}, {"filenames": ["a"]}):
-            try:
-                telemetry.validate_payload(bad)
-            except telemetry.TelemetryRefused:
-                bad_ok += 1
-        check("telemetry validator rejects paths, names, odd values and unlisted fields", bad_ok == 6, bad_ok)
-        cfg["analytics"]["telemetry"] = {"enabled": True, "consent": {"os_family": True, "pcmcp_version": True}}
-        p2 = telemetry.preview(cfg, paths, eng, "1.2.6")
-        check("enabled telemetry includes only the metrics consented to, no destination, nothing sent",
-              set(p2["payload"]) == {"os_family", "pcmcp_version"} and p2["destination"] is None and p2["would_send"] is False, p2)
-        t1 = telemetry.install_token(paths); t2 = telemetry.rotate_install_token(paths)
-        check("install token rotates", t1 != t2 and len(t2) == 32)
-
         # --- Notion adapter (fixture client only) ---------------------------------------------
         rows = notion_report.plan_rows(eng)
         check("report rows hold numeric metrics only, never file entities", rows and all(isinstance(r["Value"], (int, float)) for r in rows)
@@ -373,9 +343,10 @@ def main(argv=None) -> int:
         _, _, j, raw = req("GET", "/v1/connections")
         check("API: responses never carry secret values or the API token", b"mcp-secret-value-789" not in raw and TOKEN.encode() not in raw and srv.token.encode() not in raw)
         _, _, j, _ = req("GET", "/v1/privacy")
-        check("API: privacy view separates local, external, telemetry and developer-shared data", j and {"local_data", "external_service_data", "telemetry", "shared_with_developers"} <= set(j) and j["shared_with_developers"]["sent"] is False)
-        check("API: legacy telemetry payload_preview is gone from the privacy view; reporting is the single source (G1)",
-              j and j["telemetry"].get("deprecated") is True and "payload_preview" not in j["telemetry"] and "next_reports" in j["reporting"])
+        check("API: privacy view separates local, external, reporting and developer-shared data",
+              j and {"local_data", "external_service_data", "reporting", "shared_with_developers"} <= set(j) and "telemetry" not in j and j["shared_with_developers"]["sent"] is False)
+        check("API: privacy view omits deprecated telemetry key and exposes next_reports under reporting",
+              j and "telemetry" not in j and "next_reports" in j["reporting"])
         check("API: negative and huge limits are clamped", req("GET", "/v1/changes?limit=-1")[2] is not None and len(req("GET", "/v1/changes?limit=-1")[2]["changes"]) <= 1 and req("GET", "/v1/changes?limit=abc")[0] == 400)
         st, _, j, _ = req("POST", "/v1/connections", body={"type": "pypi", "label": "x", "params": {"package": "pcmcp"}})
         check("API: changing connections is refused unless the owner started with --allow-manage", st == 403, st)

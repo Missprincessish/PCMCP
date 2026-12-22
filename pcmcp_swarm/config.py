@@ -66,8 +66,8 @@ def defaults(base: Path) -> dict:
             "uncategorized": "Other",
             "ignore_names": [".DS_Store", "desktop.ini", "Thumbs.db", "Icon\r"],
         },
-        # Analytics: local-first. Telemetry is OFF and has no destination; see analytics/telemetry.py.
-        "analytics": {"retention_days": 90, "telemetry": {"enabled": False}},
+        # Analytics: local-first. Usage reporting is managed separately in analytics/reporting.py.
+        "analytics": {"retention_days": 90},
         "fleet": {"A": 1, "B": 4, "C": 1, "E": 1, "S": 1},
         "screenshot": {"requires_owner_approval": True},
         "health": {"stale_heartbeat_seconds": 120, "slow_ratio": 0.5},
