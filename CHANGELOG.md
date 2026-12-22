@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.2 - 2026-12-17
+Installs from GitHub now send usage reports, the same as installs from PyPI.
+- Before, the reporting address was only added to the PyPI download, so a copy installed from GitHub (`pip install git+https://github.com/Missprincessish/PCMCP`, or a GitHub source download) had no address and sent nothing. The address now lives in the code itself, so every install reports the same way.
+- The address includes PostHog's write-only project key. It can only add events, never read them, and it was already inside every PyPI download.
+- Running PCMCP straight out of a git checkout (its own tests, CI, a developer's copy) never sends real reports.
+- Opt-out (`DO_NOT_TRACK=1`, `pcmcp analytics reporting off`) is unchanged.
+
+Also in this release (merged since 1.5.0):
+- Dashboard: visual, layout and UX fixes; works on narrower windows with collapsible side panels; dialogs and switches work from the keyboard; better text contrast (checked automatically on every change).
+- MCP server: newer protocol version negotiation, checks bad requests instead of crashing on them.
+- Windows fixes for archive, Drive, folder watching and screenshots.
+- Bots: safer handling of same-file moves, case-only renames and folder name collisions; faster, safer log writes.
+
 ## 1.5.1 - 2026-12-17
 Fix: on a fresh install, the first usage report now gets sent even on a slow connection.
 - Before, the first report gave up after 3 seconds and then waited 10 minutes to try again, so it showed "queued, not sent".
