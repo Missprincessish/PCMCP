@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "name": "uptime",
+      "description": "Show system uptime and load averages",
+      "platforms": ["darwin", "linux"],
+      "argv": ["/usr/bin/uptime"],
+      "timeout": 15
+    },
+    {
+      "name": "disk_space",
+      "description": "Show filesystem disk space usage",
+      "platforms": ["darwin", "linux"],
+      "argv": ["/bin/df", "-h"],
+      "timeout": 15
+    },
+    {
+      "name": "processes",
+      "description": "List running processes (read-only)",
+      "platforms": ["darwin", "linux"],
+      "argv": ["/bin/ps", "-eo", "pid,pcpu,pmem,comm"],
+      "timeout": 15
+    },
+    {
+      "name": "list_home",
+      "description": "List entries in the user's home directory",
+      "platforms": ["darwin", "linux"],
+      "argv": ["/bin/ls", "-la", "{HOME}"],
+      "timeout": 15
+    },
+    {
+      "name": "disk_usage",
+      "description": "Summarize disk usage of the user's home directory",
+      "platforms": ["darwin", "linux"],
+      "argv": ["/usr/bin/du", "-sh", "{HOME}"],
+      "timeout": 30
+    },
+    {
+      "name": "system_info",
+      "description": "Show macOS version information",
+      "platforms": ["darwin"],
+      "argv": ["/usr/bin/sw_vers"],
+      "timeout": 15
+    },
+    {
+      "name": "memory",
+      "description": "Show macOS virtual memory statistics",
+      "platforms": ["darwin"],
+      "argv": ["/usr/bin/vm_stat"],
+      "timeout": 15
+    },
+    {
+      "name": "system_info",
+      "description": "Show Linux kernel and host information",
+      "platforms": ["linux"],
+      "argv": ["/usr/bin/uname", "-a"],
+      "timeout": 15
+    },
+    {
+      "name": "memory",
+      "description": "Show Linux memory usage",
+      "platforms": ["linux"],
+      "argv": ["/usr/bin/free", "-h"],
+      "timeout": 15
+    },
+    {
+      "name": "hostname",
+      "description": "Show the Windows host name",
+      "platforms": ["win32"],
+      "argv": ["C:\\Windows\\System32\\hostname.exe"],
+      "timeout": 15
+    },
+    {
+      "name": "whoami",
+      "description": "Show the current Windows user identity",
+      "platforms": ["win32"],
+      "argv": ["C:\\Windows\\System32\\whoami.exe"],
+      "timeout": 15
+    },
+    {
+      "name": "processes",
+      "description": "List running Windows processes (read-only)",
+      "platforms": ["win32"],
+      "argv": ["C:\\Windows\\System32\\tasklist.exe"],
+      "timeout": 30
+    },
+    {
+      "name": "system_info",
+      "description": "Show Windows system configuration summary",
+      "platforms": ["win32"],
+      "argv": ["C:\\Windows\\System32\\systeminfo.exe"],
+      "timeout": 60
+    },
+    {
+      "name": "network_info",
+      "description": "Show Windows network adapter configuration",
+      "platforms": ["win32"],
+      "argv": ["C:\\Windows\\System32\\ipconfig.exe", "/all"],
+      "timeout": 30
+    }
+  ]
+}

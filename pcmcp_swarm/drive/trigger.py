@@ -562,7 +562,7 @@ class Watcher:
             return dict(base, acted=True, _reply_text="PCMCP started both language baselines. Results will follow.")
         if cmd == "task":
             from . import tasks
-            known = tasks.load()
+            known = tasks.load(dcfg=self.dcfg)
             t = known["tasks"].get(arg)
             if not t:
                 return dict(base, acted=False, refused=f"unknown task {arg!r}; allowed: {', '.join(sorted(known['tasks']))}")

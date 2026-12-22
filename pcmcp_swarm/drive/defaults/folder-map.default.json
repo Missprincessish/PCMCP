@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "review_folder": "Review",
+  "folders": [
+    {
+      "path": "Documents",
+      "description": "General documents, PDFs, and notes"
+    },
+    {
+      "path": "Spreadsheets",
+      "description": "Spreadsheets and tabular data"
+    },
+    {
+      "path": "Presentations",
+      "description": "Slide decks and presentations"
+    },
+    {
+      "path": "Images",
+      "description": "Photos and graphics"
+    },
+    {
+      "path": "Media",
+      "description": "Audio and video files"
+    },
+    {
+      "path": "Projects",
+      "description": "Active project folders"
+    },
+    {
+      "path": "Archives",
+      "description": "Archived reference material"
+    },
+    {
+      "path": "Review",
+      "description": "Items needing manual review"
+    }
+  ],
+  "never_move_rules": []
+}
